@@ -2,7 +2,9 @@
 
 Repository instructions for changes to Gemacast. Architecture is documented in
 [ARCHITECTURE.md](ARCHITECTURE.md); setup and checks are in
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md). Fork-specific locked invariants and AI
+guardrails for `gemacast-revived` are documented in [KMS.md](KMS.md) and
+[AGENTS.md](AGENTS.md) and must be respected alongside this file.
 
 ## Source references
 
