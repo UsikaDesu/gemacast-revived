@@ -599,11 +599,9 @@ fn render_output_routing_controls(
             } else {
                 "Pasang Output Virtual (VB-CABLE)"
             };
-            ui.add_enabled_ui(!state.installing_vbcable, |ui| {
-                if secondary_button(ui, btn_label, p).clicked() {
-                    actions.push(UiAction::InstallVbCable);
-                }
-            });
+            if secondary_button_enabled(ui, !state.installing_vbcable, btn_label, p).clicked() {
+                actions.push(UiAction::InstallVbCable);
+            }
         }
     });
 
@@ -753,9 +751,6 @@ fn render_hero_card(
                             state.set_banner("Fingerprint sertifikat PC disalin.", false);
                         }
                     });
-
-                    ui.add_space(8.0);
-                    render_output_routing_controls(ui, state, p, actions, "hero_out");
                 });
 
                 // Right side: main broadcast & quit actions
@@ -804,6 +799,11 @@ fn render_hero_card(
                     }
                 });
             });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            render_output_routing_controls(ui, state, p, actions, "hero_out");
         });
 }
 
@@ -1590,8 +1590,19 @@ fn meta_pill(ui: &mut egui::Ui, label: &str, value: &str, p: &Palette) {
 }
 
 fn secondary_button(ui: &mut egui::Ui, text: &str, p: &Palette) -> egui::Response {
-    ui.add(
+    secondary_button_enabled(ui, true, text, p)
+}
+
+fn secondary_button_enabled(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    text: &str,
+    p: &Palette,
+) -> egui::Response {
+    ui.add_enabled(
+        enabled,
         egui::Button::new(RichText::new(text).size(12.5).strong().color(p.ink))
+            .wrap_mode(egui::TextWrapMode::Extend)
             .min_size(Vec2::new(0.0, 30.0))
             .fill(p.bg)
             .stroke(stroke(1.2, p.border_strong))
