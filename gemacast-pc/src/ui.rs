@@ -12,7 +12,7 @@ use gemacast_core::control::types::SyncedPhoneSettings;
 use gemacast_core::domain::types::{AudioSource, DeviceId, TransportType};
 use gemacast_core::network::Ports;
 
-use crate::auto_mute::PcOutputMode;
+use crate::auto_mute::{PcOutputMode, find_preferred_virtual_output};
 use crate::events::PanelSnapshot;
 
 /// Active tab inside the PC control panel.
@@ -112,6 +112,7 @@ pub enum UiAction {
         mode: PcOutputMode,
         target_device_id: Option<String>,
     },
+    InstallVbCable,
     OpenVbCableDownload,
     ToggleTheme,
     CheckForUpdates,
@@ -131,6 +132,7 @@ pub struct UiState {
     pub start_minimized: bool,
     pub pc_output_mode: PcOutputMode,
     pub streaming_output_device_id: Option<String>,
+    pub installing_vbcable: bool,
     pub show_all_processes: bool,
     pub snapshot: PanelSnapshot,
     pub connected_devices: BTreeMap<String, ConnectedDeviceView>,
@@ -155,6 +157,7 @@ impl UiState {
             start_minimized,
             pc_output_mode,
             streaming_output_device_id,
+            installing_vbcable: false,
             show_all_processes: false,
             snapshot: PanelSnapshot {
                 streamer_name: whoami::devicename().unwrap_or_else(|_| "Desktop PC".to_string()),
@@ -546,19 +549,6 @@ fn output_mode_label(mode: PcOutputMode) -> &'static str {
     }
 }
 
-fn has_virtual_audio_device(
-    devices: &[gemacast_core::adapters::output_volume::OutputDeviceInfo],
-) -> bool {
-    devices.iter().any(|d| {
-        let lower = d.name.to_lowercase();
-        lower.contains("cable")
-            || lower.contains("virtual")
-            || lower.contains("voicemeeter")
-            || lower.contains("vb-audio")
-            || lower.contains("steam streaming")
-    })
-}
-
 fn render_output_routing_controls(
     ui: &mut egui::Ui,
     state: &mut UiState,
@@ -566,6 +556,8 @@ fn render_output_routing_controls(
     actions: &mut Vec<UiAction>,
     id_prefix: &str,
 ) {
+    let devices = state.snapshot.output_devices.clone();
+    let virtual_dev = find_preferred_virtual_output(&devices).cloned();
     let mut next_mode = state.pc_output_mode;
     let mut mode_changed = false;
 
@@ -598,14 +590,37 @@ fn render_output_routing_controls(
                     }
                 }
             });
+
+        if virtual_dev.is_some() {
+            status_chip(ui, "Output Virtual Siap", p.ok_bg, p.ok_fg, p.ok_border);
+        } else if cfg!(target_os = "windows") {
+            let btn_label = if state.installing_vbcable {
+                "Memasang VB-CABLE..."
+            } else {
+                "Pasang Output Virtual (VB-CABLE)"
+            };
+            ui.add_enabled_ui(!state.installing_vbcable, |ui| {
+                if secondary_button(ui, btn_label, p).clicked() {
+                    actions.push(UiAction::InstallVbCable);
+                }
+            });
+        }
     });
 
     let mut next_target = state.streaming_output_device_id.clone();
     let mut target_changed = false;
 
+    if mode_changed
+        && next_mode == PcOutputMode::SwitchOutputDevice
+        && next_target.is_none()
+        && let Some(ref vdev) = virtual_dev
+    {
+        next_target = Some(vdev.id.clone());
+        target_changed = true;
+    }
+
     if next_mode == PcOutputMode::SwitchOutputDevice {
         ui.add_space(6.0);
-        let devices = state.snapshot.output_devices.clone();
         let selected_name = next_target
             .as_deref()
             .and_then(|id| devices.iter().find(|d| d.id == id))
@@ -632,9 +647,7 @@ fn render_output_routing_controls(
                     }
                 });
 
-            if !has_virtual_audio_device(&devices)
-                && secondary_button(ui, "Pasang VB-CABLE (Gratis)", p).clicked()
-            {
+            if virtual_dev.is_none() && secondary_button(ui, "Situs VB-CABLE", p).clicked() {
                 actions.push(UiAction::OpenVbCableDownload);
             }
         });

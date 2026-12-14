@@ -6,11 +6,12 @@
 //! - **Linux**:   `~/.config/gemacast/config.json`
 //! - **macOS**:   `~/Library/Application Support/gemacast/config.json`
 
+use gemacast_core::adapters::output_volume::OutputDeviceInfo;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::PathBuf;
 
-use crate::auto_mute::PcOutputMode;
+use crate::auto_mute::{PcOutputMode, find_preferred_virtual_output};
 
 /// Persistent user preferences.
 ///
@@ -46,6 +47,13 @@ pub struct UserConfig {
     /// Windows playback device ID used when `pc_output_mode == SwitchOutputDevice`.
     #[serde(default)]
     pub streaming_output_device_id: Option<String>,
+
+    /// Whether the user has explicitly selected a PC output mode.
+    ///
+    /// When `false` and a virtual audio output (e.g. VB-CABLE) is detected,
+    /// Gemacast automatically enables `SwitchOutputDevice` targeting it.
+    #[serde(default)]
+    pub pc_output_mode_user_configured: bool,
 }
 
 impl UserConfig {
@@ -56,6 +64,32 @@ impl UserConfig {
         } else {
             self.pc_output_mode
         }
+    }
+
+    /// Automatically enable `SwitchOutputDevice` targeting a detected virtual output
+    /// if the user has not explicitly overridden the mode (or left the target unset).
+    ///
+    /// Returns `true` when the configuration was updated.
+    pub fn auto_select_virtual_output(&mut self, devices: &[OutputDeviceInfo]) -> bool {
+        let Some(virtual_dev) = find_preferred_virtual_output(devices) else {
+            return false;
+        };
+
+        let should_auto_enable = !self.pc_output_mode_user_configured
+            && self.effective_output_mode() == PcOutputMode::Normal;
+        let missing_switch_target = self.pc_output_mode == PcOutputMode::SwitchOutputDevice
+            && self
+                .streaming_output_device_id
+                .as_deref()
+                .is_none_or(|id| !devices.iter().any(|d| d.id == id));
+
+        if should_auto_enable || missing_switch_target {
+            self.pc_output_mode = PcOutputMode::SwitchOutputDevice;
+            self.mute_pc_while_streaming = false;
+            self.streaming_output_device_id = Some(virtual_dev.id.clone());
+            return true;
+        }
+        false
     }
 }
 
@@ -73,6 +107,7 @@ impl Default for UserConfig {
             mute_pc_while_streaming: false,
             pc_output_mode: PcOutputMode::Normal,
             streaming_output_device_id: None,
+            pc_output_mode_user_configured: false,
         }
     }
 }
@@ -167,6 +202,7 @@ mod tests {
             mute_pc_while_streaming: false,
             pc_output_mode: PcOutputMode::SwitchOutputDevice,
             streaming_output_device_id: Some("{0.0.0.00000000}.{vb-cable}".into()),
+            pc_output_mode_user_configured: true,
         };
         let json = serde_json::to_string(&original).unwrap();
         let restored: UserConfig = serde_json::from_str(&json).unwrap();
@@ -186,5 +222,34 @@ mod tests {
         let cfg: UserConfig =
             serde_json::from_str(r#"{"launch_on_startup": false, "future_field": 42}"#).unwrap();
         assert!(!cfg.launch_on_startup);
+    }
+
+    #[test]
+    fn auto_select_virtual_output_enables_switch_mode_unless_user_overrode() {
+        let devices = vec![
+            OutputDeviceInfo {
+                id: "hw-1".into(),
+                name: "Headphones (Realtek)".into(),
+                is_default: true,
+            },
+            OutputDeviceInfo {
+                id: "vb-1".into(),
+                name: "CABLE Input (VB-Audio Virtual Cable)".into(),
+                is_default: false,
+            },
+        ];
+
+        let mut fresh = UserConfig::default();
+        assert!(fresh.auto_select_virtual_output(&devices));
+        assert_eq!(fresh.pc_output_mode, PcOutputMode::SwitchOutputDevice);
+        assert_eq!(fresh.streaming_output_device_id.as_deref(), Some("vb-1"));
+
+        let mut manual_normal = UserConfig {
+            pc_output_mode: PcOutputMode::Normal,
+            pc_output_mode_user_configured: true,
+            ..Default::default()
+        };
+        assert!(!manual_normal.auto_select_virtual_output(&devices));
+        assert_eq!(manual_normal.pc_output_mode, PcOutputMode::Normal);
     }
 }

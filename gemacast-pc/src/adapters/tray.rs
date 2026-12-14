@@ -140,4 +140,8 @@ impl TrayNotifier for EventLoopTrayNotifier {
             .sender
             .send(TrayEvent::ActionFeedback { message, is_error });
     }
+
+    fn notify_vbcable_installing(&self, installing: bool) {
+        let _ = self.sender.send(TrayEvent::VbCableInstalling(installing));
+    }
 }

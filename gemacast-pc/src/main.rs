@@ -36,6 +36,7 @@ mod tray;
 mod trusted_devices;
 mod ui;
 mod updater;
+mod vbcable;
 
 use crate::dialog as rfd;
 

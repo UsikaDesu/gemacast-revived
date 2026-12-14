@@ -82,4 +82,7 @@ pub trait TrayNotifier: Send + Sync {
 
     /// Display a non-fatal action feedback message in the desktop control panel.
     fn notify_action_feedback(&self, _message: String, _is_error: bool) {}
+
+    /// Update the 1-click VB-CABLE installation progress state in the desktop UI.
+    fn notify_vbcable_installing(&self, _installing: bool) {}
 }

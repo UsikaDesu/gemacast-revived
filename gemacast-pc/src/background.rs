@@ -505,11 +505,22 @@ impl EngineReady {
             self.authorizer.clone(),
         );
 
-        let user_cfg = crate::config::load_config();
+        let mut user_cfg = crate::config::load_config();
         let auto_mute = Arc::new(crate::auto_mute::AutoMuteManager::new(
             user_cfg.effective_output_mode(),
-            user_cfg.streaming_output_device_id,
+            user_cfg.streaming_output_device_id.clone(),
         ));
+        if user_cfg.auto_select_virtual_output(&auto_mute.list_output_devices()) {
+            let _ = crate::config::save_config(&user_cfg);
+            let _ = auto_mute.configure(
+                user_cfg.pc_output_mode,
+                user_cfg.streaming_output_device_id.clone(),
+            );
+            self.tray.notify_pc_config_updated(
+                user_cfg.pc_output_mode,
+                user_cfg.streaming_output_device_id.clone(),
+            );
+        }
 
         volume_watcher::spawn_volume_watcher(
             &mut set,

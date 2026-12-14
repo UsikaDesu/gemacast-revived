@@ -51,6 +51,35 @@ impl PcOutputMode {
     }
 }
 
+/// Pick the best available virtual playback output device (e.g. VB-CABLE, AudioRelay,
+/// Steam Streaming Speakers, Voicemeeter) if one is installed on the host.
+pub fn find_preferred_virtual_output(devices: &[OutputDeviceInfo]) -> Option<&OutputDeviceInfo> {
+    let mut best: Option<(u8, &OutputDeviceInfo)> = None;
+    for dev in devices {
+        let lower = dev.name.to_lowercase();
+        if lower.contains("hands-free") || lower.contains("microphone") || lower.contains("mic ") {
+            continue;
+        }
+        let priority = if lower.contains("cable input") || lower.contains("vb-audio") {
+            Some(0)
+        } else if lower.contains("audiorelay") {
+            Some(1)
+        } else if lower.contains("steam streaming") {
+            Some(2)
+        } else if lower.contains("voicemeeter") || lower.contains("virtual") {
+            Some(3)
+        } else {
+            None
+        };
+        if let Some(prio) = priority
+            && best.is_none_or(|(best_prio, _)| prio < best_prio)
+        {
+            best = Some((prio, dev));
+        }
+    }
+    best.map(|(_, dev)| dev)
+}
+
 /// Live status snapshot of what Gemacast is currently doing to PC output.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OutputRoutingStatus {
@@ -552,5 +581,38 @@ mod tests {
             assert_eq!(dev.current_default(), "vb-cable");
         }
         assert_eq!(dev.current_default(), "hw-headphones");
+    }
+
+    #[test]
+    fn find_preferred_virtual_output_prioritizes_vbcable_and_ignores_hardware() {
+        let hardware_only = vec![
+            OutputDeviceInfo {
+                id: "hw-1".into(),
+                name: "Headphones (Realtek(R) Audio)".into(),
+                is_default: true,
+            },
+            OutputDeviceInfo {
+                id: "hw-2".into(),
+                name: "Speakers (Realtek(R) Audio)".into(),
+                is_default: false,
+            },
+        ];
+        assert!(find_preferred_virtual_output(&hardware_only).is_none());
+
+        let with_virtuals = vec![
+            hardware_only[0].clone(),
+            OutputDeviceInfo {
+                id: "steam".into(),
+                name: "Steam Streaming Speakers".into(),
+                is_default: false,
+            },
+            OutputDeviceInfo {
+                id: "vb".into(),
+                name: "CABLE Input (VB-Audio Virtual Cable)".into(),
+                is_default: false,
+            },
+        ];
+        let picked = find_preferred_virtual_output(&with_virtuals).unwrap();
+        assert_eq!(picked.id, "vb");
     }
 }

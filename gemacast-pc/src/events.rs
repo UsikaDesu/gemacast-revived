@@ -132,6 +132,8 @@ pub enum TrayEvent {
     },
     /// Non-fatal feedback message displayed in the control panel banner.
     ActionFeedback { message: String, is_error: bool },
+    /// Progress indicator for the 1-click VB-CABLE virtual output installer.
+    VbCableInstalling(bool),
     /// Tray icon click or menu requested showing/focusing the control window.
     ShowWindow,
     /// A tray context menu item was clicked.
@@ -177,6 +179,8 @@ pub enum AppCommand {
         mode: PcOutputMode,
         target_device_id: Option<String>,
     },
+    /// Download and install VB-CABLE virtual audio driver automatically (Windows).
+    InstallVbCable,
     /// Gracefully shut down all streams and disconnect all devices.
     StopAllStreams,
     /// Begin broadcasting presence and accepting connections.

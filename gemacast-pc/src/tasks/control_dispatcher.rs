@@ -450,6 +450,7 @@ impl ControlDispatcher {
                         cfg.pc_output_mode = mode;
                         cfg.mute_pc_while_streaming = mode == PcOutputMode::MuteHardware;
                         cfg.streaming_output_device_id = target_device_id.clone();
+                        cfg.pc_output_mode_user_configured = true;
                         let _ = crate::config::save_config(&cfg);
 
                         self.tray.notify_pc_config_updated(mode, target_device_id);

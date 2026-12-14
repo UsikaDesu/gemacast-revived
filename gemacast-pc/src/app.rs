@@ -336,6 +336,7 @@ impl GemacastDesktopApp {
         cfg.pc_output_mode = mode;
         cfg.mute_pc_while_streaming = mode == crate::auto_mute::PcOutputMode::MuteHardware;
         cfg.streaming_output_device_id = target_device_id.clone();
+        cfg.pc_output_mode_user_configured = true;
         if let Err(e) = crate::config::save_config(&cfg) {
             tracing::warn!("Failed to save config: {}", e);
             self.ui_state
@@ -527,6 +528,9 @@ impl GemacastDesktopApp {
             TrayEvent::ActionFeedback { message, is_error } => {
                 self.ui_state.set_banner(message, is_error);
             }
+            TrayEvent::VbCableInstalling(installing) => {
+                self.ui_state.installing_vbcable = installing;
+            }
             TrayEvent::ShowWindow => {
                 Self::show_window(ctx);
                 let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
@@ -666,6 +670,10 @@ impl GemacastDesktopApp {
                 mode,
                 target_device_id,
             } => self.configure_output_routing(mode, target_device_id),
+            UiAction::InstallVbCable => {
+                self.ui_state.installing_vbcable = true;
+                let _ = self.command_tx.try_send(AppCommand::InstallVbCable);
+            }
             UiAction::OpenVbCableDownload => {
                 if let Err(e) = open::that("https://vb-audio.com/Cable/") {
                     self.ui_state

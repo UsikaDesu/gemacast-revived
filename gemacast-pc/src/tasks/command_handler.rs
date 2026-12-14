@@ -22,7 +22,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::adapters::device::WsConnectionMap;
-use crate::auto_mute::{AutoMuteManager, OutputRoutingStatus, PcOutputMode};
+use crate::auto_mute::{
+    AutoMuteManager, OutputRoutingStatus, PcOutputMode, find_preferred_virtual_output,
+};
 use crate::device_auth::DeviceAuthManager;
 use crate::events::{AppCommand, NetworkInterfaceInfo, PanelSnapshot};
 use crate::traits::{AudioController, DeviceNotifier, DeviceRegistry, TrayNotifier};
@@ -134,6 +136,9 @@ impl CommandHandler {
                 self.handle_configure_output_routing(mode, target_device_id)
                     .await;
                 self.publish_snapshot();
+            }
+            AppCommand::InstallVbCable => {
+                self.handle_install_vbcable();
             }
             AppCommand::StopAllStreams => {
                 self.handle_stop_all_streams(broadcaster).await;
@@ -409,6 +414,129 @@ impl CommandHandler {
                 );
             }
         }
+    }
+
+    fn handle_install_vbcable(&self) {
+        static INSTALLING: AtomicBool = AtomicBool::new(false);
+        if INSTALLING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        let tray = self.tray.clone();
+        let auto_mute = self.auto_mute.clone();
+        let registry = self.registry.clone();
+        let ws_connections = self.ws_connections.clone();
+        let streamer_name = self.streamer_name.clone();
+        let streamer_id = self.streamer_id.0.clone();
+        let pc_certificate_fingerprint = self.pc_certificate_fingerprint.clone();
+        let is_broadcasting = self.is_broadcasting.clone();
+        let trusted_devices = self.trusted_devices.clone();
+
+        tokio::spawn(async move {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    INSTALLING.store(false, Ordering::SeqCst);
+                }
+            }
+            let _guard = Guard;
+
+            tray.notify_vbcable_installing(true);
+            tray.notify_action_feedback(
+                "Mengunduh & memasang VB-CABLE... Klik Yes pada dialog izin Administrator Windows."
+                    .to_string(),
+                false,
+            );
+
+            match crate::vbcable::install_vbcable().await {
+                Ok(()) => {
+                    let mut detected = None;
+                    for _ in 0..16 {
+                        let devices = auto_mute.list_output_devices();
+                        if let Some(dev) = find_preferred_virtual_output(&devices) {
+                            detected = Some(dev.clone());
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+
+                    if let Some(virtual_dev) = detected {
+                        let _ = auto_mute.sync_active_streams(registry.all_devices().len());
+                        match auto_mute.configure(
+                            PcOutputMode::SwitchOutputDevice,
+                            Some(virtual_dev.id.clone()),
+                        ) {
+                            Ok(status) => {
+                                let mut cfg = crate::config::load_config();
+                                cfg.pc_output_mode = PcOutputMode::SwitchOutputDevice;
+                                cfg.mute_pc_while_streaming = false;
+                                cfg.streaming_output_device_id = Some(virtual_dev.id.clone());
+                                cfg.pc_output_mode_user_configured = true;
+                                let _ = crate::config::save_config(&cfg);
+
+                                tray.notify_pc_config_updated(
+                                    PcOutputMode::SwitchOutputDevice,
+                                    Some(virtual_dev.id),
+                                );
+                                tray.notify_output_routing_changed(status);
+                                ControlEventBus::broadcast(
+                                    &ws_connections,
+                                    WsEvent::PcSettingsSynced(auto_mute.to_synced_pc_settings()),
+                                )
+                                .await;
+                                tray.notify_action_feedback(
+                                    format!(
+                                        "VB-CABLE terpasang! Output virtual '{}' otomatis diaktifkan saat HP tersambung.",
+                                        virtual_dev.name
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(err) => {
+                                tray.notify_action_feedback(
+                                    format!(
+                                        "VB-CABLE terpasang, tetapi gagal mengaktifkan otomatis: {err}"
+                                    ),
+                                    true,
+                                );
+                            }
+                        }
+                    } else {
+                        tray.notify_action_feedback(
+                            "Installer VB-CABLE selesai. Jika 'CABLE Input' belum muncul di daftar output, restart PC terlebih dahulu lalu klik Segarkan."
+                                .to_string(),
+                            false,
+                        );
+                    }
+                }
+                Err(error) => {
+                    tray.notify_action_feedback(format!("Gagal memasang VB-CABLE: {error}"), true);
+                }
+            }
+
+            // Publish fresh diagnostics snapshot so the new output device appears immediately.
+            let processes = DefaultProcessLister.list_processes();
+            let reader = PlatformOutputVolumeReader::new();
+            let routing_status = auto_mute.status();
+            let pc_output_volume = if routing_status.muted_by_app {
+                reader.read_ignoring_mute()
+            } else {
+                reader.read()
+            };
+            tray.notify_panel_snapshot(PanelSnapshot {
+                streamer_name,
+                streamer_id,
+                pc_certificate_fingerprint,
+                is_broadcasting: is_broadcasting.load(Ordering::Relaxed),
+                pc_output_volume,
+                output_routing_status: routing_status,
+                output_devices: auto_mute.list_output_devices(),
+                processes,
+                trusted_devices: trusted_devices.list(),
+                network_interfaces: collect_local_ipv4_interfaces(),
+            });
+            tray.notify_vbcable_installing(false);
+        });
     }
 
     fn handle_check_for_updates(&self) {
