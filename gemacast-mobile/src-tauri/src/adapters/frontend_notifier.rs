@@ -1,4 +1,5 @@
 use crate::traits::FrontendNotifier;
+use gemacast_core::control::types::{SyncedPcSettings, SyncedPhoneSettings};
 use gemacast_core::domain::types::{DeviceId, DiscoveredDevice};
 use tauri::Emitter;
 
@@ -86,6 +87,14 @@ impl FrontendNotifier for TauriFrontendNotifier {
 
     fn emit_pc_volume_changed(&self, level: f32) {
         let _ = self.app_handle.emit("pc-volume-changed", level);
+    }
+
+    fn emit_phone_settings_synced(&self, settings: SyncedPhoneSettings) {
+        let _ = self.app_handle.emit("phone-settings-synced", settings);
+    }
+
+    fn emit_pc_settings_synced(&self, settings: SyncedPcSettings) {
+        let _ = self.app_handle.emit("pc-settings-synced", settings);
     }
 
     fn emit_service_command(&self, command: String) {

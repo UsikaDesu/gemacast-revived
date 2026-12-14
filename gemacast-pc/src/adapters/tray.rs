@@ -1,18 +1,17 @@
-use crate::events::TrayEvent;
+use crate::events::{PanelSnapshot, TrayEvent, UiEventSender};
 use crate::traits::{ConnectionApprovalRequest, TrayNotifier};
 use async_trait::async_trait;
 use gemacast_core::domain::types::{DeviceId, TransportType};
 use std::net::SocketAddr;
-use tao::event_loop::EventLoopProxy;
 
-/// Sends [`TrayEvent`]s to the tray event loop via `EventLoopProxy`.
+/// Sends [`TrayEvent`]s to the desktop UI/tray loop via [`UiEventSender`].
 pub struct EventLoopTrayNotifier {
-    proxy: EventLoopProxy<TrayEvent>,
+    sender: UiEventSender,
 }
 
 impl EventLoopTrayNotifier {
-    pub fn new(proxy: EventLoopProxy<TrayEvent>) -> Self {
-        Self { proxy }
+    pub fn new(sender: UiEventSender) -> Self {
+        Self { sender }
     }
 }
 
@@ -30,8 +29,8 @@ impl TrayNotifier for EventLoopTrayNotifier {
         } = request;
         let (response_tx, response_rx) = tokio::sync::oneshot::channel();
         if self
-            .proxy
-            .send_event(TrayEvent::ConnectionApproval {
+            .sender
+            .send(TrayEvent::ConnectionApproval {
                 request_id,
                 name,
                 addr,
@@ -59,7 +58,7 @@ impl TrayNotifier for EventLoopTrayNotifier {
         addr: SocketAddr,
         transport: Option<TransportType>,
     ) {
-        let _ = self.proxy.send_event(TrayEvent::DiscoveredDevice {
+        let _ = self.sender.send(TrayEvent::DiscoveredDevice {
             device_id,
             name,
             addr,
@@ -68,39 +67,77 @@ impl TrayNotifier for EventLoopTrayNotifier {
     }
 
     fn notify_device_lost(&self, device_id: DeviceId, addr: SocketAddr) {
-        let _ = self
-            .proxy
-            .send_event(TrayEvent::DeviceLost { device_id, addr });
+        let _ = self.sender.send(TrayEvent::DeviceLost { device_id, addr });
     }
 
     fn notify_fatal_error(&self, message: String) {
-        let _ = self.proxy.send_event(TrayEvent::FatalError(message));
+        let _ = self.sender.send(TrayEvent::FatalError(message));
     }
 
     fn notify_firewall_warning(&self, message: String) {
-        let _ = self.proxy.send_event(TrayEvent::FirewallWarning(message));
+        let _ = self.sender.send(TrayEvent::FirewallWarning(message));
     }
 
     fn notify_shutdown_complete(&self) {
-        let _ = self.proxy.send_event(TrayEvent::ShutdownComplete);
+        let _ = self.sender.send(TrayEvent::ShutdownComplete);
     }
 
     fn notify_update_ready(&self, version: String, installer_path: std::path::PathBuf) {
-        let _ = self.proxy.send_event(TrayEvent::UpdateReady {
+        let _ = self.sender.send(TrayEvent::UpdateReady {
             version,
             installer_path,
         });
     }
 
     fn notify_update_failed(&self, message: String) {
-        let _ = self.proxy.send_event(TrayEvent::UpdateFailed(message));
+        let _ = self.sender.send(TrayEvent::UpdateFailed(message));
     }
 
     fn notify_update_checking(&self) {
-        let _ = self.proxy.send_event(TrayEvent::UpdateChecking);
+        let _ = self.sender.send(TrayEvent::UpdateChecking);
     }
 
     fn notify_update_up_to_date(&self) {
-        let _ = self.proxy.send_event(TrayEvent::UpdateUpToDate);
+        let _ = self.sender.send(TrayEvent::UpdateUpToDate);
+    }
+
+    fn notify_panel_snapshot(&self, snapshot: PanelSnapshot) {
+        let _ = self.sender.send(TrayEvent::PanelSnapshot(snapshot));
+    }
+
+    fn notify_pc_volume_changed(&self, level: Option<f32>) {
+        let _ = self.sender.send(TrayEvent::PcVolumeChanged(level));
+    }
+
+    fn notify_output_routing_changed(&self, status: crate::auto_mute::OutputRoutingStatus) {
+        let _ = self.sender.send(TrayEvent::OutputRoutingChanged(status));
+    }
+
+    fn notify_phone_settings_updated(
+        &self,
+        device_id: DeviceId,
+        settings: gemacast_core::control::types::SyncedPhoneSettings,
+    ) {
+        let _ = self.sender.send(TrayEvent::PhoneSettingsUpdated {
+            device_id,
+            settings,
+        });
+    }
+
+    fn notify_pc_config_updated(
+        &self,
+        mode: crate::auto_mute::PcOutputMode,
+        target_device_id: Option<String>,
+    ) {
+        let _ = self.sender.send(TrayEvent::PcConfigUpdated {
+            mode,
+            target_device_id,
+        });
+    }
+
+    fn notify_action_feedback(&self, message: String, is_error: bool) {
+        let _ = self
+            .sender
+            .send(TrayEvent::ActionFeedback { message, is_error });
     }
 }

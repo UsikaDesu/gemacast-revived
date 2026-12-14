@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gemacast_core::control::types::ConnectReq;
+use gemacast_core::control::types::{ConnectReq, SyncedPhoneSettings, WsCommand, WsEvent};
 use gemacast_core::domain::types::{AudioSource, ConnectionMode, DeviceId, JitterConfig, LinkPair};
 
 use crate::services::audio::volume::{VolumeController, VolumeMix};
@@ -21,6 +21,29 @@ pub struct AudioService {
     cached_link_pair: std::sync::Mutex<Option<LinkPair>>,
     recovery_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     volume_mix: Arc<std::sync::Mutex<VolumeMix>>,
+    ws_command_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::Sender<WsCommand>>>>,
+    pending_phone_settings: Arc<tokio::sync::Mutex<Option<SyncedPhoneSettings>>>,
+}
+
+fn merge_synced_phone_settings(target: &mut SyncedPhoneSettings, incoming: SyncedPhoneSettings) {
+    if incoming.source.is_some() {
+        target.source = incoming.source;
+    }
+    if incoming.bitrate.is_some() {
+        target.bitrate = incoming.bitrate;
+    }
+    if incoming.buffer_preset.is_some() {
+        target.buffer_preset = incoming.buffer_preset;
+    }
+    if incoming.gain_db.is_some() {
+        target.gain_db = incoming.gain_db;
+    }
+    if incoming.match_pc_volume.is_some() {
+        target.match_pc_volume = incoming.match_pc_volume;
+    }
+    if incoming.exclusive_mode.is_some() {
+        target.exclusive_mode = incoming.exclusive_mode;
+    }
 }
 
 const RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(2);
@@ -94,11 +117,19 @@ impl AudioService {
             cached_link_pair: std::sync::Mutex::new(None),
             recovery_task: std::sync::Mutex::new(None),
             volume_mix: Arc::new(std::sync::Mutex::new(VolumeMix::default())),
+            ws_command_tx: Arc::new(tokio::sync::Mutex::new(None)),
+            pending_phone_settings: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
     pub async fn shutdown(&self) {
+        self.clear_ws_control().await;
         self.session.stop_session().await;
+    }
+
+    async fn clear_ws_control(&self) {
+        *self.ws_command_tx.lock().await = None;
+        *self.pending_phone_settings.lock().await = None;
     }
 
     pub async fn connect_to_streamer(&self, params: ConnectParams) -> Result<(), String> {
@@ -208,6 +239,7 @@ impl AudioService {
         let client = self.client_factory.create(ip);
         let _ = client.disconnect(device_id).await;
 
+        self.clear_ws_control().await;
         self.session.stop_session().await;
 
         *self.cached_link_pair.lock().unwrap() = None;
@@ -244,6 +276,7 @@ impl AudioService {
     pub async fn kill_playback(&self) -> Result<(), String> {
         tracing::warn!("[AudioService] Kill playback (forced teardown)");
         self.stop_link_recovery();
+        self.clear_ws_control().await;
         self.session.stop_session().await;
 
         *self.cached_link_pair.lock().unwrap() = None;
@@ -461,6 +494,45 @@ impl AudioService {
         client.get_process_list().await
     }
 
+    pub async fn sync_phone_settings(&self, settings: SyncedPhoneSettings) -> Result<(), String> {
+        let tx = self.ws_command_tx.lock().await.clone();
+        if let Some(tx) = tx {
+            if tx
+                .send(WsCommand::SyncPhoneSettings(settings.clone()))
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+            *self.ws_command_tx.lock().await = None;
+        }
+        let mut pending = self.pending_phone_settings.lock().await;
+        match pending.as_mut() {
+            Some(existing) => merge_synced_phone_settings(existing, settings),
+            None => *pending = Some(settings),
+        }
+        Ok(())
+    }
+
+    pub async fn update_pc_settings(
+        &self,
+        output_mode: String,
+        target_device_id: Option<String>,
+    ) -> Result<(), String> {
+        let tx = self
+            .ws_command_tx
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "Control WebSocket is not connected".to_string())?;
+        tx.send(WsCommand::UpdatePcSettings {
+            output_mode,
+            target_device_id,
+        })
+        .await
+        .map_err(|_| "Control WebSocket is disconnected".to_string())
+    }
+
     pub async fn establish_websocket(
         &self,
         streamer_ip: IpAddr,
@@ -470,6 +542,8 @@ impl AudioService {
         let session = self.session.clone();
         let notifier = self.notifier.clone();
         let volume_mix = self.volume_mix.clone();
+        let ws_command_tx = self.ws_command_tx.clone();
+        let pending_phone_settings = self.pending_phone_settings.clone();
         let task = tokio::spawn(async move {
             const RETRY_DELAYS: [std::time::Duration; 4] = [
                 std::time::Duration::from_millis(250),
@@ -483,6 +557,7 @@ impl AudioService {
                 .chain(std::iter::once(std::time::Duration::ZERO))
             {
                 if session.session_info().await.is_none() {
+                    *ws_command_tx.lock().await = None;
                     return;
                 }
                 let credentials =
@@ -510,26 +585,44 @@ impl AudioService {
                     }
                 };
 
+                let sender = ws_client.command_sender();
+                *ws_command_tx.lock().await = Some(sender.clone());
+                if let Some(pending) = pending_phone_settings.lock().await.take() {
+                    let _ = sender.send(WsCommand::SyncPhoneSettings(pending)).await;
+                }
+
                 loop {
                     match ws_client.recv_event().await {
-                        Ok(gemacast_core::control::types::WsEvent::HeartbeatAcknowledged) => {
+                        Ok(WsEvent::HeartbeatAcknowledged) => {
                             session.record_control_heartbeat().await;
                         }
-                        Ok(gemacast_core::control::types::WsEvent::Disconnect) => {
+                        Ok(WsEvent::Disconnect) => {
+                            *ws_command_tx.lock().await = None;
                             notifier.emit_ws_disconnect();
                             return;
                         }
-                        Ok(gemacast_core::control::types::WsEvent::Error { message }) => {
+                        Ok(WsEvent::Error { message }) => {
+                            *ws_command_tx.lock().await = None;
                             notifier.emit_ws_error(message);
                             notifier.emit_ws_disconnect();
                             return;
                         }
-                        Ok(gemacast_core::control::types::WsEvent::VolumeChanged { level }) => {
+                        Ok(WsEvent::VolumeChanged { level }) => {
                             VolumeController::apply_pc_level(&volume_mix, session.as_ref(), level)
                                 .await;
                             notifier.emit_pc_volume_changed(level);
                         }
+                        Ok(WsEvent::PhoneSettingsSynced(settings)) => {
+                            if let Some(bitrate) = settings.bitrate {
+                                session.update_bitrate(bitrate).await;
+                            }
+                            notifier.emit_phone_settings_synced(settings);
+                        }
+                        Ok(WsEvent::PcSettingsSynced(settings)) => {
+                            notifier.emit_pc_settings_synced(settings);
+                        }
                         Err(error) => {
+                            *ws_command_tx.lock().await = None;
                             tracing::warn!("WebSocket control channel dropped: {error}");
                             if retry_delay.is_zero() {
                                 return;
@@ -1388,6 +1481,64 @@ mod tests {
             service.set_volume(0.6).await.unwrap();
 
             assert_eq!(volumes(&session.take_calls()), vec![0.3]);
+        }
+
+        #[tokio::test]
+        async fn sync_phone_settings_queues_and_merges_until_websocket_connects() {
+            let (_session, service) = service();
+
+            service
+                .sync_phone_settings(SyncedPhoneSettings {
+                    buffer_preset: Some("fast".into()),
+                    gain_db: Some(2.5),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            service
+                .sync_phone_settings(SyncedPhoneSettings {
+                    match_pc_volume: Some(true),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+
+            let pending = service.pending_phone_settings.lock().await.clone().unwrap();
+            assert_eq!(pending.buffer_preset.as_deref(), Some("fast"));
+            assert_eq!(pending.gain_db, Some(2.5));
+            assert_eq!(pending.match_pc_volume, Some(true));
+        }
+
+        #[tokio::test]
+        async fn sync_and_pc_settings_commands_send_over_active_ws_channel() {
+            let (_session, service) = service();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            *service.ws_command_tx.lock().await = Some(tx);
+
+            service
+                .sync_phone_settings(SyncedPhoneSettings {
+                    exclusive_mode: Some(true),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            service
+                .update_pc_settings("switch_output_device".into(), Some("vb-cable".into()))
+                .await
+                .unwrap();
+
+            let first = rx.recv().await.unwrap();
+            assert!(matches!(
+                first,
+                WsCommand::SyncPhoneSettings(s) if s.exclusive_mode == Some(true)
+            ));
+            let second = rx.recv().await.unwrap();
+            assert!(matches!(
+                second,
+                WsCommand::UpdatePcSettings { output_mode, target_device_id }
+                    if output_mode == "switch_output_device"
+                    && target_device_id.as_deref() == Some("vb-cable")
+            ));
         }
     }
 }

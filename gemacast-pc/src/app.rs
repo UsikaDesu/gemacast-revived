@@ -1,15 +1,22 @@
-//! Tray application event loop.
+//! Desktop GUI & system tray application loop.
 //!
-//! Runs the `tao` event loop on the main thread, processing [`TrayEvent`]s
-//! from background tasks and [`MenuEvent`]s from user clicks on the system tray.
+//! Runs `eframe`/`egui` on the main thread alongside [`TrayManager`]. Background
+//! tasks and tray click listeners push [`TrayEvent`]s through [`UiEventSender`],
+//! which triggers immediate `egui` repaints even while the window is hidden in
+//! the system tray.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use tray_icon::menu::MenuEvent;
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::dialog as rfd;
-use crate::events::{AppCommand, TrayEvent};
+use crate::events::{AppCommand, TrayEvent, UiEventSender};
 use crate::tray::TrayManager;
-use std::path::PathBuf;
-use tao::event::Event;
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tray_icon::menu::MenuEvent;
+use crate::ui::{UiAction, UiState, UpdateUiState};
 
 /// Display a native error dialog to the user.
 fn display_error_dialog(message: String) {
@@ -22,7 +29,7 @@ fn display_error_dialog(message: String) {
 }
 
 /// Wait for any termination signal (Ctrl+C, stdin "quit", or OS-specific signals).
-async fn wait_for_termination(proxy: EventLoopProxy<TrayEvent>) {
+async fn wait_for_termination(ui_sender: UiEventSender) {
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::channel::<()>(1);
 
     // Ctrl+C
@@ -82,20 +89,52 @@ async fn wait_for_termination(proxy: EventLoopProxy<TrayEvent>) {
     });
 
     let _ = shutdown_rx.recv().await;
-    let _ = proxy.send_event(TrayEvent::ShutdownRequested);
+    let _ = ui_sender.send(TrayEvent::ShutdownRequested);
 }
 
-/// Run the tray application event loop (blocks the main thread).
-pub fn run() {
-    let event_loop = EventLoopBuilder::<TrayEvent>::with_user_event().build();
+/// Spawn blocking bridge threads that forward tray menu & icon clicks into [`UiEventSender`].
+fn spawn_tray_event_bridges(ui_sender: UiEventSender) {
+    let menu_sender = ui_sender.clone();
+    std::thread::spawn(move || {
+        let receiver = MenuEvent::receiver();
+        while let Ok(event) = receiver.recv() {
+            if menu_sender.send(TrayEvent::MenuClicked(event.id)).is_err() {
+                break;
+            }
+        }
+    });
 
+    std::thread::spawn(move || {
+        let receiver = TrayIconEvent::receiver();
+        while let Ok(event) = receiver.recv() {
+            let should_open = matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                }
+            );
+            if should_open && ui_sender.send(TrayEvent::ShowWindow).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Run the desktop GUI and system tray application (blocks the main thread).
+pub fn run() {
+    let user_config = crate::config::load_config();
+    let (ui_tx, ui_rx) = mpsc::channel::<TrayEvent>();
+    let ui_sender = UiEventSender::new(ui_tx);
     let (command_tx, command_rx) = tokio::sync::mpsc::channel::<AppCommand>(32);
 
-    let proxy_for_bg = event_loop.create_proxy();
+    crate::background::spawn_background_engine(ui_sender.clone(), command_rx);
 
-    crate::background::spawn_background_engine(proxy_for_bg, command_rx);
-
-    let proxy_for_term = event_loop.create_proxy();
+    let term_sender = ui_sender.clone();
     std::thread::spawn(|| {
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -112,307 +151,590 @@ pub fn run() {
         };
 
         rt.block_on(async {
-            wait_for_termination(proxy_for_term).await;
+            wait_for_termination(term_sender).await;
         });
     });
 
     let _ = command_tx.try_send(AppCommand::StartBroadcasting);
 
-    let mut tray_manager = match TrayManager::new() {
-        Ok(t) => t,
-        Err(e) => {
-            display_error_dialog(format!("Failed to initialize tray icon: {e}"));
-            std::process::exit(1);
-        }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Gemacast PC")
+        .with_inner_size([880.0, 650.0])
+        .with_min_inner_size([720.0, 520.0])
+        .with_visible(!user_config.start_minimized);
+
+    if let Some(icon) = crate::tray::load_window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
+    let native_options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
     };
 
-    // Path to a downloaded update installer (set by UpdateReady event).
-    let mut pending_installer: Option<PathBuf> = None;
+    let run_result = eframe::run_native(
+        "Gemacast PC",
+        native_options,
+        Box::new(move |cc| {
+            ui_sender.set_context(cc.egui_ctx.clone());
+            crate::ui::apply_theme(&cc.egui_ctx, user_config.dark_mode);
 
-    let proxy_for_events = event_loop.create_proxy();
-
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::UserEvent(tray_event) => {
-                handle_tray_event(
-                    tray_event,
-                    &mut tray_manager,
-                    &command_tx,
-                    &proxy_for_events,
-                    control_flow,
-                    &mut pending_installer,
-                );
-            }
-            Event::MainEventsCleared => {
-                if let Ok(menu_event) = MenuEvent::receiver().try_recv() {
-                    handle_menu_event(
-                        menu_event.id(),
-                        &mut tray_manager,
-                        &command_tx,
-                        control_flow,
-                        &mut pending_installer,
-                    );
+            let tray_manager = match TrayManager::new() {
+                Ok(t) => t,
+                Err(e) => {
+                    display_error_dialog(format!("Failed to initialize tray icon: {e}"));
+                    std::process::exit(1);
                 }
-            }
-            Event::LoopDestroyed => {
-                let _ = command_tx.try_send(AppCommand::StopAllStreams);
-                std::thread::sleep(std::time::Duration::from_millis(150));
-            }
-            _ => {}
-        }
-    });
-}
+            };
+            spawn_tray_event_bridges(ui_sender.clone());
 
-/// Process a [`TrayEvent`] from the background engine.
-fn handle_tray_event(
-    event: TrayEvent,
-    tray: &mut TrayManager,
-    command_tx: &tokio::sync::mpsc::Sender<AppCommand>,
-    proxy: &EventLoopProxy<TrayEvent>,
-    control_flow: &mut ControlFlow,
-    pending_installer: &mut Option<PathBuf>,
-) {
-    match event {
-        TrayEvent::ConnectionApproval {
-            request_id,
-            name,
-            addr,
-            key_fingerprint,
-            pairing_code,
-            replaces_existing_identity,
-            response_tx,
-        } => {
-            let title = if replaces_existing_identity {
-                "Gemacast Device Identity Changed"
-            } else {
-                "Gemacast Connection Request"
-            };
-            let identity_warning = if replaces_existing_identity {
-                "\n\nThe saved key for this device changed, usually after reinstalling or resetting the phone. Approving will replace the old key."
-            } else {
-                ""
-            };
-            let description = format!(
-                "Allow {name} ({}) to receive and control this PC's audio?{identity_warning}\n\nConfirm that the phone shows this same code:\n\n{pairing_code}\n\nDevice key: {}\nRequest: {request_id}",
-                addr.ip(),
-                &key_fingerprint[..key_fingerprint.len().min(16)]
+            let ui_state = UiState::new(
+                user_config.dark_mode,
+                crate::autostart::is_autostart_enabled(),
+                user_config.start_minimized,
+                user_config.effective_output_mode(),
+                user_config.streaming_output_device_id.clone(),
             );
-            let proxy = proxy.clone();
-            std::thread::spawn(move || {
-                let approved = rfd::MessageDialog::new()
-                    .set_title(title)
-                    .set_description(description)
-                    .set_level(rfd::MessageLevel::Info)
-                    .set_buttons(rfd::MessageButtons::YesNo)
-                    .show()
-                    == rfd::MessageDialogResult::Yes;
-                let _ = proxy.send_event(TrayEvent::ConnectionApprovalResult {
-                    response_tx,
-                    approved,
-                });
-            });
-        }
-        TrayEvent::ConnectionApprovalResult {
-            response_tx,
-            approved,
-        } => {
-            let _ = response_tx.send(approved);
-        }
-        TrayEvent::UpdateReady {
-            version,
-            installer_path,
-        } => {
-            tracing::info!(
-                "Update v{} downloaded to {}",
-                version,
-                installer_path.display()
-            );
-            tray.show_update_ready(&version);
-            *pending_installer = Some(installer_path);
-        }
-        TrayEvent::UpdateFailed(msg) => {
-            tracing::warn!("Update failed: {}", msg);
-            tray.show_update_failed();
-        }
-        TrayEvent::UpdateChecking => {
-            tray.show_update_checking();
-        }
-        TrayEvent::UpdateUpToDate => {
-            tray.show_update_up_to_date();
-            // Auto-remove the "up to date" item after 5 seconds so it
-            // doesn't linger in the menu forever.
-            let proxy = proxy.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                let _ = proxy.send_event(TrayEvent::ClearUpdateStatus);
-            });
-        }
-        TrayEvent::ClearUpdateStatus => {
-            tray.remove_update_up_to_date_item();
-            tray.remove_update_checking_item();
-        }
-        TrayEvent::DiscoveredDevice {
-            device_id,
-            name,
-            addr,
-            transport,
-        } => {
-            tray.add_device(device_id.clone(), &name, addr, transport);
-            tray.set_device_connected(&device_id, true);
-        }
-        TrayEvent::DeviceLost { device_id, .. } => {
-            tray.set_device_connected(&device_id, false);
-            tray.remove_device(&device_id);
-        }
-        TrayEvent::FatalError(message) => {
-            display_error_dialog(message);
-        }
-        TrayEvent::FirewallWarning(message) => {
-            // Its own thread, like the approval dialog above: a modal shown from
-            // here would freeze the tray until the user dismisses it.
-            std::thread::spawn(move || {
-                crate::dialog::MessageDialog::new()
-                    .set_title("Gemacast Firewall Warning")
-                    .set_description(message)
-                    .set_level(crate::dialog::MessageLevel::Warning)
-                    .set_buttons(crate::dialog::MessageButtons::Ok)
-                    .show();
-            });
-        }
-        TrayEvent::ShutdownRequested => {
-            tracing::info!("Shutdown requested. Tearing down gracefully...");
-            let _ = command_tx.try_send(AppCommand::ExitApp);
-        }
-        TrayEvent::ShutdownComplete => {
-            tracing::info!("Shutdown complete. Exiting.");
-            *control_flow = ControlFlow::Exit;
-        }
+
+            Ok(Box::new(GemacastDesktopApp {
+                tray: tray_manager,
+                ui_rx,
+                ui_sender,
+                command_tx,
+                ui_state,
+                pending_installer: None,
+                quitting: false,
+                shutdown_started_at: None,
+                last_diagnostics_refresh: Instant::now(),
+            }))
+        }),
+    );
+
+    if let Err(err) = run_result {
+        display_error_dialog(format!("Failed to start Gemacast PC window: {err}"));
+        std::process::exit(1);
     }
 }
 
-/// Process a menu click from the system tray.
-fn handle_menu_event(
-    menu_event: &tray_icon::menu::MenuId,
-    tray: &mut TrayManager,
-    command_tx: &tokio::sync::mpsc::Sender<AppCommand>,
-    _control_flow: &mut ControlFlow,
-    pending_installer: &mut Option<PathBuf>,
-) {
-    // --- Update install click ---
-    if let Some(ref update_item) = tray.update_menu_item
-        && *menu_event == update_item.id()
-    {
-        if let Some(installer_path) = pending_installer.as_ref() {
-            let confirmed = rfd::MessageDialog::new()
-                .set_title("Gemacast Update")
-                .set_description(
-                    "A new version of Gemacast has been downloaded.\n\n\
-                     Click OK to install the update now.",
-                )
-                .set_level(rfd::MessageLevel::Info)
-                .set_buttons(rfd::MessageButtons::OkCancel)
-                .show();
+struct GemacastDesktopApp {
+    tray: TrayManager,
+    ui_rx: mpsc::Receiver<TrayEvent>,
+    ui_sender: UiEventSender,
+    command_tx: tokio::sync::mpsc::Sender<AppCommand>,
+    ui_state: UiState,
+    pending_installer: Option<PathBuf>,
+    quitting: bool,
+    shutdown_started_at: Option<Instant>,
+    last_diagnostics_refresh: Instant,
+}
 
-            if confirmed == rfd::MessageDialogResult::Ok {
-                match crate::updater::install_update(installer_path) {
-                    Ok(must_exit_now) => {
-                        if must_exit_now {
-                            // Linux: new binary already spawned, exit immediately.
-                            std::process::exit(0);
-                        }
-                        // Windows/macOS: MSI/DMG launched asynchronously.
-                        // Small delay so the installer has time to start before
-                        // we exit, avoiding a race where the installer hasn't
-                        // launched yet.
-                        std::thread::sleep(std::time::Duration::from_millis(500));
-                        std::process::exit(0);
-                    }
-                    Err(e) => {
-                        rfd::MessageDialog::new()
-                            .set_title("Update Failed")
-                            .set_description(format!("Failed to launch installer: {e}"))
-                            .set_level(rfd::MessageLevel::Error)
-                            .show();
-                    }
-                }
-            } else {
-                // User cancelled — clean up the downloaded file.
-                crate::updater::cleanup_update(installer_path);
-                *pending_installer = None;
-                tray.remove_update_item();
-            }
+impl GemacastDesktopApp {
+    fn show_window(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn hide_window(ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    fn begin_shutdown(&mut self) {
+        if self.quitting {
+            return;
         }
-        return;
+        tracing::info!("Shutdown requested. Tearing down gracefully...");
+        self.quitting = true;
+        self.shutdown_started_at = Some(Instant::now());
+        let _ = self.command_tx.try_send(AppCommand::ExitApp);
     }
 
-    // --- "Update failed — click to retry" click ---
-    if let Some(ref failed_item) = tray.update_failed_menu_item
-        && *menu_event == failed_item.id()
-    {
-        tray.remove_update_failed_item();
-        let _ = command_tx.try_send(AppCommand::CheckForUpdates);
-        return;
-    }
-
-    // --- "Check for Updates" click ---
-    if *menu_event == tray.check_update_menu_item.id() {
-        let _ = command_tx.try_send(AppCommand::CheckForUpdates);
-        return;
-    }
-
-    // --- Device click (to kick it) ---
-    if let Some(device_id) = tray.find_device_by_menu_id(menu_event) {
-        if let Err(e) = command_tx.try_send(AppCommand::KickDevice(device_id.clone())) {
-            display_error_dialog(e.to_string());
-        }
-        // Update tray immediately for responsive UI
-        tray.set_device_connected(&device_id, false);
-        tray.remove_device(&device_id);
-        return;
-    }
-
-    // --- Broadcast toggle ---
-    if *menu_event == tray.broadcast_toggle_item.id() {
-        let currently_broadcasting = tray.broadcast_toggle_item.text().contains("Stop");
-
+    fn toggle_broadcast(&mut self) {
+        let currently_broadcasting = self.ui_state.is_broadcasting;
         let command = if currently_broadcasting {
             AppCommand::StopBroadcasting
         } else {
             AppCommand::StartBroadcasting
         };
 
-        if let Err(e) = command_tx.try_send(command) {
+        if let Err(e) = self.command_tx.try_send(command) {
             display_error_dialog(format!("Failed to toggle streaming: {e}"));
-        } else if currently_broadcasting {
-            tray.broadcast_toggle_item.set_text("Start Stream");
-        } else {
-            tray.broadcast_toggle_item.set_text("Stop Stream");
+            return;
         }
-        return;
+
+        self.ui_state.is_broadcasting = !currently_broadcasting;
+        if self.ui_state.is_broadcasting {
+            self.tray.broadcast_toggle_item.set_text("Stop Stream");
+            self.ui_state
+                .set_banner("Siaran Gemacast PC diaktifkan.", false);
+        } else {
+            self.tray.broadcast_toggle_item.set_text("Start Stream");
+            self.ui_state
+                .set_banner("Siaran Gemacast PC dihentikan.", false);
+        }
     }
 
-    // --- Launch on Startup toggle ---
-    if *menu_event == tray.launch_on_startup_item.id() {
-        // CheckMenuItem auto-toggles on click, so is_checked() already
-        // reflects the user's desired state — no need to invert or set_checked.
-        let new_state = tray.launch_on_startup_item.is_checked();
+    fn set_launch_on_startup(&mut self, enabled: bool) {
+        self.ui_state.launch_on_startup = enabled;
+        self.tray.launch_on_startup_item.set_checked(enabled);
 
-        if let Err(e) = crate::autostart::set_autostart(new_state) {
+        if let Err(e) = crate::autostart::set_autostart(enabled) {
             tracing::warn!("Failed to update autostart: {}", e);
+            self.ui_state
+                .set_banner(format!("Gagal mengubah Launch on Startup: {e}"), true);
+            return;
         }
 
         let mut cfg = crate::config::load_config();
-        cfg.launch_on_startup = new_state;
+        cfg.launch_on_startup = enabled;
         if let Err(e) = crate::config::save_config(&cfg) {
             tracing::warn!("Failed to save config: {}", e);
+            self.ui_state
+                .set_banner(format!("Gagal menyimpan config.json: {e}"), true);
+            return;
         }
-        return;
+
+        self.ui_state.set_banner(
+            if enabled {
+                "Launch on Startup diaktifkan."
+            } else {
+                "Launch on Startup dinonaktifkan."
+            },
+            false,
+        );
     }
 
-    // --- Quit ---
-    if *menu_event == tray.quit_menu_item.id() {
-        let _ = command_tx.try_send(AppCommand::ExitApp);
+    fn set_start_minimized(&mut self, enabled: bool) {
+        self.ui_state.start_minimized = enabled;
+        let mut cfg = crate::config::load_config();
+        cfg.start_minimized = enabled;
+        if let Err(e) = crate::config::save_config(&cfg) {
+            tracing::warn!("Failed to save config: {}", e);
+            self.ui_state
+                .set_banner(format!("Gagal menyimpan config.json: {e}"), true);
+        } else {
+            self.ui_state.set_banner(
+                if enabled {
+                    "Gemacast akan dimulai tersembunyi di system tray."
+                } else {
+                    "Gemacast akan membuka jendela kontrol saat dijalankan."
+                },
+                false,
+            );
+        }
+    }
+
+    fn configure_output_routing(
+        &mut self,
+        mode: crate::auto_mute::PcOutputMode,
+        target_device_id: Option<String>,
+    ) {
+        self.ui_state.pc_output_mode = mode;
+        self.ui_state.streaming_output_device_id = target_device_id.clone();
+
+        let mut cfg = crate::config::load_config();
+        cfg.pc_output_mode = mode;
+        cfg.mute_pc_while_streaming = mode == crate::auto_mute::PcOutputMode::MuteHardware;
+        cfg.streaming_output_device_id = target_device_id.clone();
+        if let Err(e) = crate::config::save_config(&cfg) {
+            tracing::warn!("Failed to save config: {}", e);
+            self.ui_state
+                .set_banner(format!("Gagal menyimpan config.json: {e}"), true);
+            return;
+        }
+        let _ = self
+            .command_tx
+            .try_send(AppCommand::ConfigureOutputRouting {
+                mode,
+                target_device_id,
+            });
+    }
+
+    fn confirm_and_install_update(&mut self) {
+        let Some(installer_path) = self.pending_installer.as_ref() else {
+            return;
+        };
+
+        let confirmed = rfd::MessageDialog::new()
+            .set_title("Gemacast Update")
+            .set_description(
+                "A new version of Gemacast has been downloaded.\n\n\
+                 Click OK to install the update now.",
+            )
+            .set_level(rfd::MessageLevel::Info)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+
+        if confirmed == rfd::MessageDialogResult::Ok {
+            match crate::updater::install_update(installer_path) {
+                Ok(must_exit_now) => {
+                    if must_exit_now {
+                        std::process::exit(0);
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    rfd::MessageDialog::new()
+                        .set_title("Update Failed")
+                        .set_description(format!("Failed to launch installer: {e}"))
+                        .set_level(rfd::MessageLevel::Error)
+                        .show();
+                }
+            }
+        } else {
+            crate::updater::cleanup_update(installer_path);
+            self.pending_installer = None;
+            self.tray.remove_update_item();
+            self.ui_state.update_state = UpdateUiState::Idle;
+        }
+    }
+
+    fn handle_tray_event(&mut self, event: TrayEvent, ctx: &egui::Context) {
+        match event {
+            TrayEvent::ConnectionApproval {
+                request_id,
+                name,
+                addr,
+                key_fingerprint,
+                pairing_code,
+                replaces_existing_identity,
+                response_tx,
+            } => {
+                let title = if replaces_existing_identity {
+                    "Gemacast Device Identity Changed"
+                } else {
+                    "Gemacast Connection Request"
+                };
+                let identity_warning = if replaces_existing_identity {
+                    "\n\nThe saved key for this device changed, usually after reinstalling or resetting the phone. Approving will replace the old key."
+                } else {
+                    ""
+                };
+                let description = format!(
+                    "Allow {name} ({}) to receive and control this PC's audio?{identity_warning}\n\nConfirm that the phone shows this same code:\n\n{pairing_code}\n\nDevice key: {}\nRequest: {request_id}",
+                    addr.ip(),
+                    &key_fingerprint[..key_fingerprint.len().min(16)]
+                );
+                let sender = self.ui_sender.clone();
+                std::thread::spawn(move || {
+                    let approved = rfd::MessageDialog::new()
+                        .set_title(title)
+                        .set_description(description)
+                        .set_level(rfd::MessageLevel::Info)
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        == rfd::MessageDialogResult::Yes;
+                    let _ = sender.send(TrayEvent::ConnectionApprovalResult {
+                        response_tx,
+                        approved,
+                    });
+                });
+            }
+            TrayEvent::ConnectionApprovalResult {
+                response_tx,
+                approved,
+            } => {
+                let _ = response_tx.send(approved);
+                let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
+            }
+            TrayEvent::UpdateReady {
+                version,
+                installer_path,
+            } => {
+                tracing::info!(
+                    "Update v{} downloaded to {}",
+                    version,
+                    installer_path.display()
+                );
+                self.tray.show_update_ready(&version);
+                self.ui_state.update_state = UpdateUiState::Ready {
+                    version,
+                    path: installer_path.clone(),
+                };
+                self.pending_installer = Some(installer_path);
+            }
+            TrayEvent::UpdateFailed(msg) => {
+                tracing::warn!("Update failed: {}", msg);
+                self.tray.show_update_failed();
+                self.ui_state.update_state = UpdateUiState::Failed(msg);
+            }
+            TrayEvent::UpdateChecking => {
+                self.tray.show_update_checking();
+                self.ui_state.update_state = UpdateUiState::Checking;
+            }
+            TrayEvent::UpdateUpToDate => {
+                self.tray.show_update_up_to_date();
+                self.ui_state.update_state = UpdateUiState::UpToDate;
+                let sender = self.ui_sender.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let _ = sender.send(TrayEvent::ClearUpdateStatus);
+                });
+            }
+            TrayEvent::ClearUpdateStatus => {
+                self.tray.remove_update_up_to_date_item();
+                self.tray.remove_update_checking_item();
+            }
+            TrayEvent::DiscoveredDevice {
+                device_id,
+                name,
+                addr,
+                transport,
+            } => {
+                self.tray
+                    .add_device(device_id.clone(), &name, addr, transport);
+                self.tray.set_device_connected(&device_id, true);
+                self.ui_state
+                    .upsert_device(device_id, name, addr, transport);
+                let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
+            }
+            TrayEvent::DeviceLost { device_id, .. } => {
+                self.tray.set_device_connected(&device_id, false);
+                self.tray.remove_device(&device_id);
+                self.ui_state.remove_device(&device_id);
+            }
+            TrayEvent::PanelSnapshot(snapshot) => {
+                self.ui_state.is_broadcasting = snapshot.is_broadcasting;
+                self.tray
+                    .broadcast_toggle_item
+                    .set_text(if snapshot.is_broadcasting {
+                        "Stop Stream"
+                    } else {
+                        "Start Stream"
+                    });
+                self.ui_state.snapshot = snapshot;
+            }
+            TrayEvent::PcVolumeChanged(level) => {
+                self.ui_state.snapshot.pc_output_volume = level;
+            }
+            TrayEvent::OutputRoutingChanged(status) => {
+                self.ui_state.snapshot.output_routing_status = status;
+            }
+            TrayEvent::PhoneSettingsUpdated {
+                device_id,
+                settings,
+            } => {
+                self.ui_state.apply_phone_settings(&device_id, settings);
+            }
+            TrayEvent::PcConfigUpdated {
+                mode,
+                target_device_id,
+            } => {
+                self.ui_state.pc_output_mode = mode;
+                self.ui_state.streaming_output_device_id = target_device_id;
+            }
+            TrayEvent::ActionFeedback { message, is_error } => {
+                self.ui_state.set_banner(message, is_error);
+            }
+            TrayEvent::ShowWindow => {
+                Self::show_window(ctx);
+                let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
+            }
+            TrayEvent::MenuClicked(menu_id) => {
+                self.handle_menu_event(&menu_id, ctx);
+            }
+            TrayEvent::FatalError(message) => {
+                display_error_dialog(message);
+            }
+            TrayEvent::FirewallWarning(message) => {
+                std::thread::spawn(move || {
+                    crate::dialog::MessageDialog::new()
+                        .set_title("Gemacast Firewall Warning")
+                        .set_description(message)
+                        .set_level(crate::dialog::MessageLevel::Warning)
+                        .set_buttons(crate::dialog::MessageButtons::Ok)
+                        .show();
+                });
+            }
+            TrayEvent::ShutdownRequested => {
+                self.begin_shutdown();
+            }
+            TrayEvent::ShutdownComplete => {
+                tracing::info!("Shutdown complete. Exiting.");
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn handle_menu_event(&mut self, menu_id: &tray_icon::menu::MenuId, ctx: &egui::Context) {
+        if *menu_id == self.tray.open_panel_item.id() {
+            Self::show_window(ctx);
+            let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
+            return;
+        }
+
+        if let Some(ref update_item) = self.tray.update_menu_item
+            && *menu_id == update_item.id()
+        {
+            self.confirm_and_install_update();
+            return;
+        }
+
+        if let Some(ref failed_item) = self.tray.update_failed_menu_item
+            && *menu_id == failed_item.id()
+        {
+            self.tray.remove_update_failed_item();
+            let _ = self.command_tx.try_send(AppCommand::CheckForUpdates);
+            return;
+        }
+
+        if *menu_id == self.tray.check_update_menu_item.id() {
+            let _ = self.command_tx.try_send(AppCommand::CheckForUpdates);
+            return;
+        }
+
+        if let Some(device_id) = self.tray.find_device_by_menu_id(menu_id) {
+            if let Err(e) = self
+                .command_tx
+                .try_send(AppCommand::KickDevice(device_id.clone()))
+            {
+                display_error_dialog(e.to_string());
+            }
+            self.tray.set_device_connected(&device_id, false);
+            self.tray.remove_device(&device_id);
+            self.ui_state.remove_device(&device_id);
+            return;
+        }
+
+        if *menu_id == self.tray.broadcast_toggle_item.id() {
+            self.toggle_broadcast();
+            return;
+        }
+
+        if *menu_id == self.tray.launch_on_startup_item.id() {
+            let new_state = self.tray.launch_on_startup_item.is_checked();
+            self.set_launch_on_startup(new_state);
+            return;
+        }
+
+        if *menu_id == self.tray.quit_menu_item.id() {
+            self.begin_shutdown();
+        }
+    }
+
+    fn handle_ui_action(&mut self, action: UiAction, ctx: &egui::Context) {
+        match action {
+            UiAction::ToggleBroadcast => self.toggle_broadcast(),
+            UiAction::KickDevice(device_id) => {
+                if let Err(e) = self
+                    .command_tx
+                    .try_send(AppCommand::KickDevice(device_id.clone()))
+                {
+                    self.ui_state
+                        .set_banner(format!("Gagal memutus perangkat: {e}"), true);
+                } else {
+                    self.tray.set_device_connected(&device_id, false);
+                    self.tray.remove_device(&device_id);
+                    self.ui_state.remove_device(&device_id);
+                }
+            }
+            UiAction::ChangeDeviceSource { device_id, source } => {
+                let _ = self
+                    .command_tx
+                    .try_send(AppCommand::ChangeDeviceSource { device_id, source });
+            }
+            UiAction::ChangeDeviceBitrate { device_id, bitrate } => {
+                let _ = self
+                    .command_tx
+                    .try_send(AppCommand::ChangeDeviceBitrate { device_id, bitrate });
+            }
+            UiAction::SyncPhoneSettings {
+                device_id,
+                settings,
+            } => {
+                let _ = self
+                    .command_tx
+                    .try_send(AppCommand::SyncPhoneSettingsToDevice {
+                        device_id,
+                        settings,
+                    });
+            }
+            UiAction::ForgetTrustedDevice(device_id) => {
+                let _ = self
+                    .command_tx
+                    .try_send(AppCommand::ForgetTrustedDevice(device_id));
+            }
+            UiAction::RefreshDiagnostics => {
+                let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
+                self.last_diagnostics_refresh = Instant::now();
+            }
+            UiAction::SetLaunchOnStartup(enabled) => self.set_launch_on_startup(enabled),
+            UiAction::SetStartMinimized(enabled) => self.set_start_minimized(enabled),
+            UiAction::ConfigureOutputRouting {
+                mode,
+                target_device_id,
+            } => self.configure_output_routing(mode, target_device_id),
+            UiAction::OpenVbCableDownload => {
+                if let Err(e) = open::that("https://vb-audio.com/Cable/") {
+                    self.ui_state
+                        .set_banner(format!("Gagal membuka halaman VB-CABLE: {e}"), true);
+                }
+            }
+            UiAction::ToggleTheme => {
+                self.ui_state.dark_mode = !self.ui_state.dark_mode;
+                crate::ui::apply_theme(ctx, self.ui_state.dark_mode);
+                let mut cfg = crate::config::load_config();
+                cfg.dark_mode = self.ui_state.dark_mode;
+                let _ = crate::config::save_config(&cfg);
+            }
+            UiAction::CheckForUpdates => {
+                let _ = self.command_tx.try_send(AppCommand::CheckForUpdates);
+            }
+            UiAction::InstallUpdate => self.confirm_and_install_update(),
+            UiAction::OpenConfigFolder => {
+                let path = crate::config::config_path();
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                    if let Err(e) = open::that(dir) {
+                        self.ui_state
+                            .set_banner(format!("Gagal membuka folder konfigurasi: {e}"), true);
+                    }
+                }
+            }
+            UiAction::HideToTray => Self::hide_window(ctx),
+            UiAction::QuitApp => self.begin_shutdown(),
+            UiAction::DismissBanner => self.ui_state.banner = None,
+        }
+    }
+}
+
+impl eframe::App for GemacastDesktopApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(event) = self.ui_rx.try_recv() {
+            self.handle_tray_event(event, ctx);
+        }
+
+        if let Some(started) = self.shutdown_started_at
+            && started.elapsed() > Duration::from_secs(3)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            Self::hide_window(ctx);
+            return;
+        }
+
+        // Refresh audio sessions & network info every 3s while the window is open.
+        if !self.quitting && self.last_diagnostics_refresh.elapsed() >= Duration::from_secs(3) {
+            self.last_diagnostics_refresh = Instant::now();
+            let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
+        }
+
+        let actions = crate::ui::render(ctx, &mut self.ui_state);
+        for action in actions {
+            self.handle_ui_action(action, ctx);
+        }
+
+        ctx.request_repaint_after(Duration::from_secs(3));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.command_tx.try_send(AppCommand::StopAllStreams);
+        std::thread::sleep(Duration::from_millis(150));
     }
 }

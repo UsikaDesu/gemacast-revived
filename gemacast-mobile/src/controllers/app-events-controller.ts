@@ -3,8 +3,9 @@ import { useAppStore } from '../stores/app-store';
 import { useToastStore } from '../stores/toast-store';
 import { connectionController } from './connection-controller';
 import { playbackController } from './playback-controller';
+import { settingsController } from './settings-controller';
 import { GemaCastError } from '../core/error';
-import type { DiscoveredStreamer } from '../core/types';
+import type { DiscoveredStreamer, SyncedPcSettings, SyncedPhoneSettings } from '../core/types';
 
 export class AppEventsController {
   start(): () => void {
@@ -29,6 +30,18 @@ export class AppEventsController {
     unlisteners.push(
       listen<number>('pc-volume-changed', (event) => {
         useAppStore.getState().setPcOutputVolume(event.payload);
+      }),
+    );
+
+    unlisteners.push(
+      listen<SyncedPhoneSettings>('phone-settings-synced', (event) => {
+        void settingsController.applyRemotePhoneSettings(event.payload);
+      }),
+    );
+
+    unlisteners.push(
+      listen<SyncedPcSettings>('pc-settings-synced', (event) => {
+        useAppStore.getState().setPcSettings(event.payload);
       }),
     );
 

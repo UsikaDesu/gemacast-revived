@@ -24,6 +24,13 @@ pub async fn handle_ws<P: ProcessLister + 'static>(
         connections.insert(device_id.clone(), event_tx.clone());
     }
 
+    let _ = state
+        .command_tx
+        .send(crate::control::ControlCommand::RequestSettingsSync {
+            device_id: device_id.clone(),
+        })
+        .await;
+
     loop {
         tokio::select! {
             msg_result = ws_receiver.next() => {
@@ -173,6 +180,28 @@ async fn handle_ws_command<P: ProcessLister + 'static>(
                     remote_addr: dummy_addr,
                     generation: Some(generation),
                     response_tx,
+                })
+                .await;
+        }
+        WsCommand::SyncPhoneSettings(settings) => {
+            let _ = state
+                .command_tx
+                .send(crate::control::ControlCommand::SyncPhoneSettings {
+                    device_id: device_id.clone(),
+                    settings,
+                })
+                .await;
+        }
+        WsCommand::UpdatePcSettings {
+            output_mode,
+            target_device_id,
+        } => {
+            let _ = state
+                .command_tx
+                .send(crate::control::ControlCommand::UpdatePcSettings {
+                    device_id: device_id.clone(),
+                    output_mode,
+                    target_device_id,
                 })
                 .await;
         }

@@ -5,8 +5,10 @@ import type {
   ConnectionMode,
   JitterConfig,
   NetworkLinkPairInfo,
+  PcOutputMode,
   ProcessInfo,
   StreamerCapabilities,
+  SyncedPhoneSettings,
 } from './types';
 
 export function resolveBitrate(preset: BitratePreset, customKbps: number): number | null {
@@ -125,6 +127,12 @@ export const tauriBridge = {
   setAudioGain: (args: { gainDb: number }) => invoke('set_audio_gain', args),
 
   setMatchPcVolume: (args: { enabled: boolean }) => invoke('set_match_pc_volume', args),
+
+  syncPhoneSettings: (args: { settings: SyncedPhoneSettings }) =>
+    invoke('sync_phone_settings', args),
+
+  updatePcSettings: (args: { outputMode: PcOutputMode; targetDeviceId: string | null }) =>
+    invoke('update_pc_settings', args),
 
   restartSession: (args: { exclusiveMode: boolean }) => invoke('restart_session', args),
 

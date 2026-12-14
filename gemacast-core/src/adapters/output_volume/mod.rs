@@ -7,7 +7,9 @@ pub mod wpctl;
 #[cfg(target_os = "macos")]
 pub mod osascript;
 
-pub use crate::ports::output_volume::OutputVolumeReader;
+pub use crate::ports::output_volume::{
+    OutputDeviceController, OutputDeviceInfo, OutputMuteController, OutputVolumeReader,
+};
 
 #[cfg(not(target_os = "android"))]
 #[derive(Debug, Clone, Copy, Default)]
@@ -38,6 +40,88 @@ impl OutputVolumeReader for PlatformOutputVolumeReader {
 
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         return None;
+    }
+
+    fn read_ignoring_mute(&self) -> Option<f32> {
+        #[cfg(target_os = "windows")]
+        return wasapi_endpoint::read_master_volume_scalar_ignoring_mute();
+
+        #[cfg(not(target_os = "windows"))]
+        return self.read();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlatformOutputMuteController;
+
+#[cfg(not(target_os = "android"))]
+impl PlatformOutputMuteController {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl OutputMuteController for PlatformOutputMuteController {
+    fn is_muted(&self) -> Option<bool> {
+        #[cfg(target_os = "windows")]
+        return wasapi_endpoint::get_master_mute();
+
+        #[cfg(not(target_os = "windows"))]
+        return None;
+    }
+
+    fn set_muted(&self, muted: bool) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        return wasapi_endpoint::set_master_mute(muted);
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = muted;
+            Err("Auto-mute speaker PC belum didukung di platform ini.".to_string())
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlatformOutputDeviceController;
+
+#[cfg(not(target_os = "android"))]
+impl PlatformOutputDeviceController {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl OutputDeviceController for PlatformOutputDeviceController {
+    fn list_output_devices(&self) -> Vec<OutputDeviceInfo> {
+        #[cfg(target_os = "windows")]
+        return wasapi_endpoint::list_render_output_devices();
+
+        #[cfg(not(target_os = "windows"))]
+        return Vec::new();
+    }
+
+    fn default_output_device_id(&self) -> Option<String> {
+        #[cfg(target_os = "windows")]
+        return wasapi_endpoint::get_default_render_device_id();
+
+        #[cfg(not(target_os = "windows"))]
+        return None;
+    }
+
+    fn set_default_output_device(&self, device_id: &str) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        return wasapi_endpoint::set_default_render_device(device_id);
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = device_id;
+            Err("Auto-switch output audio belum didukung di platform ini.".to_string())
+        }
     }
 }
 

@@ -4,20 +4,27 @@
 //! and graceful shutdown of all streams. The [`CommandHandler`] struct
 //! holds trait-based dependencies for full unit testability.
 
-use std::net::SocketAddrV4;
+use std::net::{IpAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gemacast_core::control::SessionAuthorizer;
+use gemacast_core::adapters::output_volume::PlatformOutputVolumeReader;
+use gemacast_core::adapters::process_lister::DefaultProcessLister;
 use gemacast_core::control::messages::ControlMessage;
+use gemacast_core::control::types::{SyncedPhoneSettings, WsEvent};
+use gemacast_core::control::{ControlEventBus, SessionAuthorizer};
 use gemacast_core::discovery::PresenceBroadcaster;
-use gemacast_core::domain::types::DeviceId;
+use gemacast_core::domain::types::{AudioSource, DeviceId};
+use gemacast_core::ports::output_volume::OutputVolumeReader;
+use gemacast_core::ports::process_lister::ProcessLister;
 use gemacast_core::updater::{UpdateChecker, UpdateDownloader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use crate::adapters::device::WsConnectionMap;
+use crate::auto_mute::{AutoMuteManager, OutputRoutingStatus, PcOutputMode};
 use crate::device_auth::DeviceAuthManager;
-use crate::events::AppCommand;
+use crate::events::{AppCommand, NetworkInterfaceInfo, PanelSnapshot};
 use crate::traits::{AudioController, DeviceNotifier, DeviceRegistry, TrayNotifier};
 use crate::trusted_devices::TrustedDeviceStore;
 
@@ -44,6 +51,7 @@ pub struct CommandHandler {
     pub is_broadcasting: Arc<AtomicBool>,
     pub streamer_id: DeviceId,
     pub streamer_name: String,
+    pub pc_certificate_fingerprint: String,
     pub registry: Arc<dyn DeviceRegistry>,
     pub tray: Arc<dyn TrayNotifier>,
     pub audio: Arc<dyn AudioController>,
@@ -51,9 +59,36 @@ pub struct CommandHandler {
     pub authorizer: SessionAuthorizer,
     pub trusted_devices: TrustedDeviceStore,
     pub device_auth: DeviceAuthManager,
+    pub auto_mute: Arc<AutoMuteManager>,
+    pub ws_connections: WsConnectionMap,
 }
 
 impl CommandHandler {
+    /// Collect current PC diagnostics (processes, trusted devices, IPs, volume) and push to UI.
+    pub fn publish_snapshot(&self) {
+        let processes = DefaultProcessLister.list_processes();
+        let reader = PlatformOutputVolumeReader::new();
+        let routing_status = self.auto_mute.status();
+        let pc_output_volume = if routing_status.muted_by_app {
+            reader.read_ignoring_mute()
+        } else {
+            reader.read()
+        };
+        let snapshot = PanelSnapshot {
+            streamer_name: self.streamer_name.clone(),
+            streamer_id: self.streamer_id.0.clone(),
+            pc_certificate_fingerprint: self.pc_certificate_fingerprint.clone(),
+            is_broadcasting: self.is_broadcasting.load(Ordering::Relaxed),
+            pc_output_volume,
+            output_routing_status: routing_status,
+            output_devices: self.auto_mute.list_output_devices(),
+            processes,
+            trusted_devices: self.trusted_devices.list(),
+            network_interfaces: collect_local_ipv4_interfaces(),
+        };
+        self.tray.notify_panel_snapshot(snapshot);
+    }
+
     /// Handle a single [`AppCommand`].
     ///
     /// Extracted from the receive loop for unit testing. The `broadcaster` state
@@ -62,12 +97,43 @@ impl CommandHandler {
         match command {
             AppCommand::StartBroadcasting => {
                 self.handle_start_broadcasting(broadcaster).await;
+                self.publish_snapshot();
             }
             AppCommand::StopBroadcasting => {
                 self.handle_stop_broadcasting(broadcaster).await;
+                self.publish_snapshot();
             }
             AppCommand::KickDevice(device_id) => {
                 self.handle_kick_device(device_id).await;
+                self.publish_snapshot();
+            }
+            AppCommand::ChangeDeviceSource { device_id, source } => {
+                self.handle_change_device_source(device_id, source).await;
+            }
+            AppCommand::ChangeDeviceBitrate { device_id, bitrate } => {
+                self.handle_change_device_bitrate(device_id, bitrate).await;
+            }
+            AppCommand::SyncPhoneSettingsToDevice {
+                device_id,
+                settings,
+            } => {
+                self.handle_sync_phone_settings_to_device(device_id, settings)
+                    .await;
+            }
+            AppCommand::ForgetTrustedDevice(device_id) => {
+                self.handle_forget_trusted_device(device_id).await;
+                self.publish_snapshot();
+            }
+            AppCommand::RefreshDiagnostics => {
+                self.publish_snapshot();
+            }
+            AppCommand::ConfigureOutputRouting {
+                mode,
+                target_device_id,
+            } => {
+                self.handle_configure_output_routing(mode, target_device_id)
+                    .await;
+                self.publish_snapshot();
             }
             AppCommand::StopAllStreams => {
                 self.handle_stop_all_streams(broadcaster).await;
@@ -145,6 +211,10 @@ impl CommandHandler {
             let _ = self.audio.unsubscribe(&device_id).await;
             self.tray.notify_device_lost(device_id, device.addr);
         }
+        if self.auto_mute.restore_on_shutdown() {
+            self.tray
+                .notify_output_routing_changed(OutputRoutingStatus::default());
+        }
     }
 
     async fn handle_kick_device(&self, device_id: DeviceId) {
@@ -163,6 +233,111 @@ impl CommandHandler {
         }
         let _ = self.audio.unsubscribe(&device_id).await;
         self.notifier.notify_disconnect(&device_id, addr).await;
+        self.tray
+            .notify_action_feedback(format!("Perangkat {} diputuskan.", device_id.0), false);
+    }
+
+    async fn handle_change_device_source(&self, device_id: DeviceId, source: AudioSource) {
+        let label = match &source {
+            AudioSource::Desktop => "Desktop Audio".to_string(),
+            AudioSource::Process { name, pid } => format!("{name} (PID {pid})"),
+        };
+        match self
+            .audio
+            .change_source(device_id.clone(), source.clone())
+            .await
+        {
+            Ok(()) => {
+                let _ = ControlEventBus::send(
+                    &self.ws_connections,
+                    &device_id,
+                    WsEvent::PhoneSettingsSynced(SyncedPhoneSettings {
+                        source: Some(source),
+                        ..Default::default()
+                    }),
+                )
+                .await;
+                self.tray.notify_action_feedback(
+                    format!("Sumber audio untuk {} diubah ke {label}.", device_id.0),
+                    false,
+                );
+            }
+            Err(error) => self.tray.notify_action_feedback(
+                format!("Gagal mengubah sumber audio {}: {error}", device_id.0),
+                true,
+            ),
+        }
+    }
+
+    async fn handle_change_device_bitrate(&self, device_id: DeviceId, bitrate: Option<i32>) {
+        let label = match bitrate {
+            None => "PCM (Lossless)".to_string(),
+            Some(bps) => format!("Opus {} kbps", bps / 1000),
+        };
+        match self.audio.change_bitrate(device_id.clone(), bitrate).await {
+            Ok(()) => {
+                let _ = ControlEventBus::send(
+                    &self.ws_connections,
+                    &device_id,
+                    WsEvent::PhoneSettingsSynced(SyncedPhoneSettings {
+                        bitrate: Some(bitrate),
+                        ..Default::default()
+                    }),
+                )
+                .await;
+                self.tray.notify_action_feedback(
+                    format!("Bitrate untuk {} diubah ke {label}.", device_id.0),
+                    false,
+                );
+            }
+            Err(error) => self.tray.notify_action_feedback(
+                format!("Gagal mengubah bitrate {}: {error}", device_id.0),
+                true,
+            ),
+        }
+    }
+
+    async fn handle_sync_phone_settings_to_device(
+        &self,
+        device_id: DeviceId,
+        settings: SyncedPhoneSettings,
+    ) {
+        if let Err(error) = ControlEventBus::send(
+            &self.ws_connections,
+            &device_id,
+            WsEvent::PhoneSettingsSynced(settings),
+        )
+        .await
+        {
+            tracing::debug!("WS settings sync to {} skipped: {error}", device_id.0);
+        }
+    }
+
+    async fn handle_forget_trusted_device(&self, device_id: DeviceId) {
+        if self.registry.get_addr(&device_id).is_some() {
+            self.handle_kick_device(device_id).await;
+            return;
+        }
+        self.authorizer.revoke(&device_id, None);
+        self.authorizer.cancel_pending_for_device(&device_id);
+        self.device_auth.cancel_pending_for_device(&device_id);
+        match self.trusted_devices.forget(&device_id) {
+            Ok(true) => self.tray.notify_action_feedback(
+                format!("Perangkat {} dihapus dari daftar dipercaya.", device_id.0),
+                false,
+            ),
+            Ok(false) => self.tray.notify_action_feedback(
+                format!(
+                    "Perangkat {} sudah tidak ada di daftar dipercaya.",
+                    device_id.0
+                ),
+                false,
+            ),
+            Err(error) => self.tray.notify_action_feedback(
+                format!("Gagal menghapus perangkat {}: {error}", device_id.0),
+                true,
+            ),
+        }
     }
 
     async fn handle_stop_all_streams(&self, broadcaster: &mut BroadcasterState) {
@@ -183,6 +358,57 @@ impl CommandHandler {
                 .await;
         }
         let _ = self.audio.shutdown().await;
+        if self.auto_mute.restore_on_shutdown() {
+            self.tray
+                .notify_output_routing_changed(OutputRoutingStatus::default());
+        }
+    }
+
+    async fn handle_configure_output_routing(
+        &self,
+        mode: PcOutputMode,
+        target_device_id: Option<String>,
+    ) {
+        let _ = self
+            .auto_mute
+            .sync_active_streams(self.registry.all_devices().len());
+        match self.auto_mute.configure(mode, target_device_id) {
+            Ok(status) => {
+                self.tray.notify_output_routing_changed(status.clone());
+                ControlEventBus::broadcast(
+                    &self.ws_connections,
+                    WsEvent::PcSettingsSynced(self.auto_mute.to_synced_pc_settings()),
+                )
+                .await;
+                let msg = match mode {
+                    PcOutputMode::Normal => {
+                        "Mode output PC: Normal (speaker PC tetap menyala).".to_string()
+                    }
+                    PcOutputMode::MuteHardware if status.muted_by_app => {
+                        "Mode output PC: Mute Hardware aktif (speaker PC sedang di-mute)."
+                            .to_string()
+                    }
+                    PcOutputMode::MuteHardware => {
+                        "Mode output PC: Mute Hardware (akan aktif saat HP terhubung).".to_string()
+                    }
+                    PcOutputMode::SwitchOutputDevice => {
+                        if let Some(name) = status.switched_to_device_name {
+                            format!("Output Windows dialihkan otomatis ke {name}.")
+                        } else {
+                            "Mode output PC: Pindah ke Output Virtual (akan aktif saat HP terhubung)."
+                                .to_string()
+                        }
+                    }
+                };
+                self.tray.notify_action_feedback(msg, false);
+            }
+            Err(error) => {
+                self.tray.notify_action_feedback(
+                    format!("Gagal mengatur mode output PC: {error}"),
+                    true,
+                );
+            }
+        }
     }
 
     fn handle_check_for_updates(&self) {
@@ -254,6 +480,60 @@ impl CommandHandler {
     }
 }
 
+/// Collect non-loopback local IPv4 addresses sorted with LAN/Wi-Fi interfaces first.
+pub fn collect_local_ipv4_interfaces() -> Vec<NetworkInterfaceInfo> {
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    for iface in ifaces {
+        if iface.is_loopback() {
+            continue;
+        }
+        let IpAddr::V4(v4) = iface.ip() else {
+            continue;
+        };
+        if v4.is_link_local() {
+            continue;
+        }
+        let address = v4.to_string();
+        let lower = iface.name.to_lowercase();
+        let (kind, priority) =
+            if lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan") {
+                ("Wi-Fi", 1)
+            } else if lower.contains("rndis") || lower.contains("usb") || lower.contains("tether") {
+                ("USB Tethering", 1)
+            } else if address.starts_with("192.168.56.")
+                || lower.contains("vethernet")
+                || lower.contains("wsl")
+                || lower.contains("vmware")
+                || lower.contains("virtualbox")
+                || lower.contains("tailscale")
+                || lower.contains("zerotier")
+                || lower.contains("wireguard")
+            {
+                ("Virtual / VPN", 3)
+            } else if lower.contains("ethernet") || lower.contains("eth") {
+                ("Ethernet", 2)
+            } else {
+                ("LAN", 2)
+            };
+
+        results.push(NetworkInterfaceInfo {
+            name: iface.name,
+            address,
+            kind: kind.to_string(),
+            priority,
+        });
+    }
+    results.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    results
+}
+
 /// Spawn the command handler as a background task.
 pub fn spawn_command_handler(
     set: &mut JoinSet<()>,
@@ -295,6 +575,7 @@ mod tests {
             is_broadcasting: Arc::new(AtomicBool::new(true)),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
+            pc_certificate_fingerprint: "abcdef0123456789".into(),
             registry,
             tray,
             audio,
@@ -302,6 +583,43 @@ mod tests {
             authorizer: SessionAuthorizer::default(),
             trusted_devices: TrustedDeviceStore::in_memory(),
             device_auth: DeviceAuthManager::default(),
+            auto_mute: Arc::new(AutoMuteManager::with_controllers(
+                Arc::new(NoopMuteController),
+                Arc::new(NoopDeviceController),
+                PcOutputMode::Normal,
+                None,
+            )),
+            ws_connections: Default::default(),
+        }
+    }
+
+    struct NoopMuteController;
+
+    impl gemacast_core::adapters::output_volume::OutputMuteController for NoopMuteController {
+        fn is_muted(&self) -> Option<bool> {
+            Some(false)
+        }
+
+        fn set_muted(&self, _muted: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct NoopDeviceController;
+
+    impl gemacast_core::adapters::output_volume::OutputDeviceController for NoopDeviceController {
+        fn list_output_devices(
+            &self,
+        ) -> Vec<gemacast_core::adapters::output_volume::OutputDeviceInfo> {
+            Vec::new()
+        }
+
+        fn default_output_device_id(&self) -> Option<String> {
+            None
+        }
+
+        fn set_default_output_device(&self, _device_id: &str) -> Result<(), String> {
+            Ok(())
         }
     }
 
@@ -497,5 +815,80 @@ mod tests {
 
         let calls = notifier.take_calls();
         assert!(calls.iter().any(|c| matches!(c, NotifierCall::AdbShutdown)));
+    }
+
+    #[tokio::test]
+    async fn change_device_source_and_bitrate_should_forward_to_audio_controller() {
+        let registry = Arc::new(MockDeviceRegistry::new());
+        let tray = Arc::new(MockTrayNotifier::new());
+        let audio = Arc::new(MockAudioController::new());
+        let notifier = Arc::new(MockDeviceNotifier::new());
+        let handler = make_handler(registry, tray, audio.clone(), notifier);
+        let device_id = DeviceId("phone-1".into());
+        let mut broadcaster = BroadcasterState::default();
+
+        handler
+            .handle(
+                AppCommand::ChangeDeviceSource {
+                    device_id: device_id.clone(),
+                    source: AudioSource::Process {
+                        pid: 4242,
+                        name: "spotify.exe".into(),
+                    },
+                },
+                &mut broadcaster,
+            )
+            .await;
+        handler
+            .handle(
+                AppCommand::ChangeDeviceBitrate {
+                    device_id: device_id.clone(),
+                    bitrate: Some(192_000),
+                },
+                &mut broadcaster,
+            )
+            .await;
+
+        let calls = audio.take_calls();
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(
+            &calls[0],
+            AudioCall::ChangeSource {
+                device_id: id,
+                source: AudioSource::Process { pid: 4242, .. }
+            } if *id == device_id
+        ));
+        assert!(matches!(
+            &calls[1],
+            AudioCall::ChangeBitrate {
+                device_id: id,
+                bitrate: Some(192_000)
+            } if *id == device_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn forget_trusted_device_should_remove_offline_device() {
+        let registry = Arc::new(MockDeviceRegistry::new());
+        let tray = Arc::new(MockTrayNotifier::new());
+        let audio = Arc::new(MockAudioController::new());
+        let notifier = Arc::new(MockDeviceNotifier::new());
+        let handler = make_handler(registry, tray, audio, notifier);
+        let device_id = DeviceId("phone-offline".into());
+        handler
+            .trusted_devices
+            .trust(device_id.clone(), "Phone Offline".into(), "pub-key".into())
+            .unwrap();
+
+        let mut broadcaster = BroadcasterState::default();
+        handler
+            .handle(
+                AppCommand::ForgetTrustedDevice(device_id.clone()),
+                &mut broadcaster,
+            )
+            .await;
+
+        assert!(!handler.trusted_devices.is_trusted(&device_id, "pub-key"));
+        assert!(handler.trusted_devices.list().is_empty());
     }
 }

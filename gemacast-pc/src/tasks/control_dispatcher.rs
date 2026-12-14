@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gemacast_core::control::messages::ControlMessage;
-use gemacast_core::control::types::PresenceResponse;
-use gemacast_core::control::{ControlCommand, SessionAuthorizer};
+use gemacast_core::control::types::{PresenceResponse, SyncedPhoneSettings, WsEvent};
+use gemacast_core::control::{ControlCommand, ControlEventBus, SessionAuthorizer};
 use gemacast_core::domain::types::{DeviceId, DiscoveredDevice};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use crate::adapters::device::WsConnectionMap;
+use crate::auto_mute::{AutoMuteManager, PcOutputMode};
 use crate::device_auth::{DeviceAuthManager, VerifiedDeviceIdentity};
 use crate::traits::{
     AudioController, ConnectionApprovalRequest, DeviceNotifier, DeviceRegistry,
@@ -28,6 +30,8 @@ pub struct ControlDispatcher {
     pub authorizer: SessionAuthorizer,
     pub device_auth: DeviceAuthManager,
     pub trusted_devices: TrustedDeviceStore,
+    pub ws_connections: WsConnectionMap,
+    pub auto_mute: Arc<AutoMuteManager>,
 }
 
 impl ControlDispatcher {
@@ -259,6 +263,7 @@ impl ControlDispatcher {
                     }
                 };
                 let generation = pending_session.generation().0;
+                let initial_source = source.clone();
                 let result = register_device(
                     self.registry.as_ref(),
                     self.tray.as_ref(),
@@ -273,6 +278,17 @@ impl ControlDispatcher {
                     bitrate,
                 )
                 .await;
+
+                if result.is_ok() {
+                    self.tray.notify_phone_settings_updated(
+                        device_id.clone(),
+                        SyncedPhoneSettings {
+                            source: Some(initial_source.unwrap_or_default()),
+                            bitrate: Some(bitrate),
+                            ..Default::default()
+                        },
+                    );
+                }
 
                 let result = match result {
                     Err(error) => Err(error),
@@ -364,7 +380,20 @@ impl ControlDispatcher {
                     device_id,
                     source
                 );
-                let _ = response_tx.send(self.audio.change_source(device_id, source).await);
+                let result = self
+                    .audio
+                    .change_source(device_id.clone(), source.clone())
+                    .await;
+                if result.is_ok() {
+                    self.tray.notify_phone_settings_updated(
+                        device_id,
+                        SyncedPhoneSettings {
+                            source: Some(source),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let _ = response_tx.send(result);
             }
             ControlCommand::ChangeBitrate {
                 device_id,
@@ -376,7 +405,73 @@ impl ControlDispatcher {
                     device_id,
                     bitrate
                 );
-                let _ = response_tx.send(self.audio.change_bitrate(device_id, bitrate).await);
+                let result = self.audio.change_bitrate(device_id.clone(), bitrate).await;
+                if result.is_ok() {
+                    self.tray.notify_phone_settings_updated(
+                        device_id,
+                        SyncedPhoneSettings {
+                            bitrate: Some(bitrate),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let _ = response_tx.send(result);
+            }
+            ControlCommand::SyncPhoneSettings {
+                device_id,
+                settings,
+            } => {
+                self.tray.notify_phone_settings_updated(device_id, settings);
+            }
+            ControlCommand::RequestSettingsSync { device_id } => {
+                let pc_settings = self.auto_mute.to_synced_pc_settings();
+                let _ = ControlEventBus::send(
+                    &self.ws_connections,
+                    &device_id,
+                    WsEvent::PcSettingsSynced(pc_settings),
+                )
+                .await;
+            }
+            ControlCommand::UpdatePcSettings {
+                device_id: _,
+                output_mode,
+                target_device_id,
+            } => {
+                let Some(mode) = PcOutputMode::from_wire(&output_mode) else {
+                    tracing::warn!("Ignoring unknown PC output mode from phone: {output_mode}");
+                    return;
+                };
+                let _ = self
+                    .auto_mute
+                    .sync_active_streams(self.registry.all_devices().len());
+                match self.auto_mute.configure(mode, target_device_id.clone()) {
+                    Ok(status) => {
+                        let mut cfg = crate::config::load_config();
+                        cfg.pc_output_mode = mode;
+                        cfg.mute_pc_while_streaming = mode == PcOutputMode::MuteHardware;
+                        cfg.streaming_output_device_id = target_device_id.clone();
+                        let _ = crate::config::save_config(&cfg);
+
+                        self.tray.notify_pc_config_updated(mode, target_device_id);
+                        self.tray.notify_output_routing_changed(status);
+                        ControlEventBus::broadcast(
+                            &self.ws_connections,
+                            WsEvent::PcSettingsSynced(self.auto_mute.to_synced_pc_settings()),
+                        )
+                        .await;
+                    }
+                    Err(error) => {
+                        self.tray.notify_action_feedback(
+                            format!("Gagal mengubah mode output PC dari HP: {error}"),
+                            true,
+                        );
+                        ControlEventBus::broadcast(
+                            &self.ws_connections,
+                            WsEvent::PcSettingsSynced(self.auto_mute.to_synced_pc_settings()),
+                        )
+                        .await;
+                    }
+                }
             }
             ControlCommand::SessionHeartbeat {
                 device_id,
@@ -779,6 +874,8 @@ mod tests {
             authorizer: authorizer.clone(),
             device_auth: device_auth.clone(),
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let device_id = DeviceId("phone-1".into());
         let remote_addr = make_addr("192.168.1.5:23559");
@@ -861,6 +958,8 @@ mod tests {
             authorizer: SessionAuthorizer::default(),
             device_auth: device_auth.clone(),
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let random = SystemRandom::new();
         let pkcs8 =
@@ -972,6 +1071,8 @@ mod tests {
             authorizer: repair_authorizer,
             device_auth: repair_device_auth,
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let repair_nonce = base64::engine::general_purpose::STANDARD.encode([8_u8; 32]);
         let (repair_challenge_tx, repair_challenge_rx) = tokio::sync::oneshot::channel();
@@ -1085,6 +1186,8 @@ mod tests {
             authorizer: authorizer.clone(),
             device_auth: device_auth.clone(),
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let device_id = DeviceId("phone-1".into());
         let old_public_key = "old-public-key".to_string();
@@ -1236,6 +1339,8 @@ mod tests {
             authorizer: SessionAuthorizer::default(),
             device_auth: DeviceAuthManager::default(),
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let random = SystemRandom::new();
         let pkcs8 =
@@ -1301,6 +1406,8 @@ mod tests {
             authorizer: SessionAuthorizer::default(),
             device_auth: DeviceAuthManager::default(),
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let device_id = DeviceId("adb-phone".into());
         let (response_tx, response_rx) = tokio::sync::oneshot::channel();
@@ -1356,6 +1463,8 @@ mod tests {
             authorizer,
             device_auth: DeviceAuthManager::default(),
             trusted_devices: trusted_devices.clone(),
+            ws_connections: Default::default(),
+            auto_mute: AutoMuteManager::noop_for_tests(),
         };
         let (response_tx, response_rx) = tokio::sync::oneshot::channel();
 
@@ -1392,6 +1501,8 @@ mod tests {
                 authorizer,
                 device_auth: DeviceAuthManager::default(),
                 trusted_devices: TrustedDeviceStore::in_memory(),
+                ws_connections: Default::default(),
+                auto_mute: AutoMuteManager::noop_for_tests(),
             }
         }
 
@@ -1460,6 +1571,8 @@ mod tests {
                 authorizer: SessionAuthorizer::default(),
                 device_auth: DeviceAuthManager::default(),
                 trusted_devices: TrustedDeviceStore::in_memory(),
+                ws_connections: Default::default(),
+                auto_mute: AutoMuteManager::noop_for_tests(),
             }
         }
 

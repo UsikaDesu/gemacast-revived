@@ -18,6 +18,7 @@
 
 mod adapters;
 mod app;
+mod auto_mute;
 mod autostart;
 mod background;
 mod config;
@@ -33,6 +34,7 @@ pub mod tasks;
 pub mod traits;
 mod tray;
 mod trusted_devices;
+mod ui;
 mod updater;
 
 use crate::dialog as rfd;
@@ -84,13 +86,13 @@ fn main() {
         tracing::warn!("Failed to sync autostart state: {}", e);
     }
 
-    // Show the one-time welcome dialog for first-time users.
-    if !user_config.welcome_dialog_shown {
+    // Show the one-time welcome dialog only when starting minimized in the tray.
+    if user_config.start_minimized && !user_config.welcome_dialog_shown {
         rfd::MessageDialog::new()
             .set_title("Gemacast")
             .set_description(
                 "Gemacast is running in the background\n\
-                 Click the system tray icon to access :)",
+                 Click the system tray icon to open the control panel :)",
             )
             .set_level(rfd::MessageLevel::Info)
             .show();

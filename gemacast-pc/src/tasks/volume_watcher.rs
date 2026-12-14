@@ -6,9 +6,10 @@ use gemacast_core::ports::output_volume::OutputVolumeReader;
 use tokio::task::JoinSet;
 
 use crate::adapters::device::WsConnectionMap;
-use crate::traits::DeviceRegistry;
+use crate::auto_mute::AutoMuteManager;
+use crate::traits::{DeviceRegistry, TrayNotifier};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 const EPSILON: f32 = 0.004;
 
@@ -19,18 +20,36 @@ pub fn is_meaningful_change(previous: Option<f32>, current: f32) -> bool {
     }
 }
 
+fn read_effective_volume(reader: &dyn OutputVolumeReader, ignore_mute: bool) -> Option<f32> {
+    if ignore_mute {
+        reader.read_ignoring_mute()
+    } else {
+        reader.read()
+    }
+}
+
 pub async fn poll_once(
     reader: &dyn OutputVolumeReader,
     registry: &dyn DeviceRegistry,
     ws_connections: &WsConnectionMap,
     last_sent: &mut Option<f32>,
 ) -> Option<f32> {
+    poll_once_with_mute_mode(reader, registry, ws_connections, last_sent, false).await
+}
+
+async fn poll_once_with_mute_mode(
+    reader: &dyn OutputVolumeReader,
+    registry: &dyn DeviceRegistry,
+    ws_connections: &WsConnectionMap,
+    last_sent: &mut Option<f32>,
+    ignore_mute: bool,
+) -> Option<f32> {
     if registry.all_devices().is_empty() {
         *last_sent = None;
         return None;
     }
 
-    let level = reader.read()?;
+    let level = read_effective_volume(reader, ignore_mute)?;
     if !is_meaningful_change(*last_sent, level) {
         return None;
     }
@@ -40,20 +59,72 @@ pub async fn poll_once(
     Some(level)
 }
 
+/// Poll the PC master volume for the local desktop UI regardless of connected phones.
+pub fn poll_ui_volume(
+    reader: &dyn OutputVolumeReader,
+    tray: &dyn TrayNotifier,
+    last_ui_level: &mut Option<f32>,
+) -> Option<f32> {
+    poll_ui_volume_with_mute_mode(reader, tray, last_ui_level, false)
+}
+
+fn poll_ui_volume_with_mute_mode(
+    reader: &dyn OutputVolumeReader,
+    tray: &dyn TrayNotifier,
+    last_ui_level: &mut Option<f32>,
+    ignore_mute: bool,
+) -> Option<f32> {
+    let level = read_effective_volume(reader, ignore_mute);
+    match (level, *last_ui_level) {
+        (Some(current), prev) if is_meaningful_change(prev, current) => {
+            *last_ui_level = Some(current);
+            tray.notify_pc_volume_changed(Some(current));
+            Some(current)
+        }
+        (None, Some(_)) => {
+            *last_ui_level = None;
+            tray.notify_pc_volume_changed(None);
+            None
+        }
+        _ => None,
+    }
+}
+
 pub fn spawn_volume_watcher<R: OutputVolumeReader>(
     set: &mut JoinSet<()>,
     reader: R,
     registry: Arc<dyn DeviceRegistry>,
     ws_connections: WsConnectionMap,
+    tray: Arc<dyn TrayNotifier>,
+    auto_mute: Arc<AutoMuteManager>,
 ) {
     set.spawn(async move {
         let mut ticker = tokio::time::interval(POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_sent: Option<f32> = None;
+        let mut last_ui_level: Option<f32> = None;
 
         loop {
             ticker.tick().await;
-            poll_once(&reader, registry.as_ref(), &ws_connections, &mut last_sent).await;
+            let active_count = registry.all_devices().len();
+            if let Some(status) = auto_mute.sync_active_streams(active_count) {
+                tray.notify_output_routing_changed(status);
+                ControlEventBus::broadcast(
+                    &ws_connections,
+                    WsEvent::PcSettingsSynced(auto_mute.to_synced_pc_settings()),
+                )
+                .await;
+            }
+            let ignore_mute = auto_mute.is_muted_by_app();
+            poll_ui_volume_with_mute_mode(&reader, tray.as_ref(), &mut last_ui_level, ignore_mute);
+            poll_once_with_mute_mode(
+                &reader,
+                registry.as_ref(),
+                &ws_connections,
+                &mut last_sent,
+                ignore_mute,
+            )
+            .await;
         }
     });
 }
@@ -220,6 +291,18 @@ mod tests {
             let rejoined = registry_with_one_device();
             let sent = poll_once(&reader, &rejoined, &connections, &mut last_sent).await;
             assert_eq!(sent, Some(0.7));
+        }
+
+        #[test]
+        fn poll_ui_volume_updates_without_any_connected_phone() {
+            let reader = StubReader::new(vec![Some(0.45), Some(0.45), Some(0.8)]);
+            let tray = crate::testing::mocks::MockTrayNotifier::new();
+            let mut last_ui = None;
+
+            assert_eq!(poll_ui_volume(&reader, &tray, &mut last_ui), Some(0.45));
+            assert_eq!(poll_ui_volume(&reader, &tray, &mut last_ui), None);
+            assert_eq!(poll_ui_volume(&reader, &tray, &mut last_ui), Some(0.8));
+            assert_eq!(last_ui, Some(0.8));
         }
     }
 }

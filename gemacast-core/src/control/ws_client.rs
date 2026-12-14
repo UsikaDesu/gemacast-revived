@@ -56,16 +56,21 @@ impl WsControlClient {
         }
     }
 
+    pub fn command_sender(&self) -> mpsc::Sender<WsCommand> {
+        self.command_tx.clone()
+    }
+
+    pub async fn send_command(&self, command: WsCommand) -> Result<(), GemaCastError> {
+        self.command_tx.send(command).await.map_err(|_| {
+            ControlError::WebSocketFailed {
+                reason: "Background WebSocket task is disconnected".into(),
+            }
+            .into()
+        })
+    }
+
     pub async fn send_disconnect_command(&self) -> Result<(), GemaCastError> {
-        self.command_tx
-            .send(WsCommand::Disconnect)
-            .await
-            .map_err(|_| {
-                ControlError::WebSocketFailed {
-                    reason: "Background WebSocket task is disconnected".into(),
-                }
-                .into()
-            })
+        self.send_command(WsCommand::Disconnect).await
     }
 }
 

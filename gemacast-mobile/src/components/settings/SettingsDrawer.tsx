@@ -9,6 +9,7 @@ import { MatchPcVolumeToggle } from './MatchPcVolumeToggle';
 import { KeepScreenOnToggle } from './KeepScreenOnToggle';
 import { AutoReconnectToggle } from './AutoReconnectToggle';
 import { ModeSelector } from './ModeSelector';
+import { PcOutputControl } from './PcOutputControl';
 import { UpdateBanner } from './UpdateBanner';
 import { ForgetPcIdentity } from './ForgetPcIdentity';
 import { HelpDialog, useHelpDialog } from '../shared/HelpDialog';
@@ -42,6 +43,7 @@ export function SettingsDrawer() {
   const volumeSyncSupported = useAppStore(
     (s) => s.streamerCapabilities?.supportsVolumeSync ?? false,
   );
+  const hasPcOutputSync = useAppStore((s) => Boolean(s.connectedStreamer && s.pcSettings));
 
   return (
     <>
@@ -122,6 +124,19 @@ export function SettingsDrawer() {
             <SectionLabel helpButton={help.renderHelpButton('audio-gain')}>Audio Gain</SectionLabel>
             <GainSlider />
           </div>
+
+          {hasPcOutputSync && (
+            <>
+              <SectionDivider />
+
+              <div>
+                <SectionLabel helpButton={help.renderHelpButton('pc-output-mode')}>
+                  PC Output Mode
+                </SectionLabel>
+                <PcOutputControl />
+              </div>
+            </>
+          )}
 
           <SectionDivider />
 

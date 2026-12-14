@@ -23,7 +23,8 @@ tauri-winres = "0.3.6"
 [dependencies]
 gemacast-core = { path = "../gemacast-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net", "signal"] }
-tao = "0.34.6"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+if-addrs = "0.15"
 tray-icon = "0.21.3"
 rfd = "0.17.2"
 whoami = "2.1.1"

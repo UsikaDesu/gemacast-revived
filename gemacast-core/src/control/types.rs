@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::types::{AudioSource, ConnectionMode, DeviceId, JitterConfig, NetworkLink};
+use crate::ports::output_volume::OutputDeviceInfo;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +133,54 @@ pub struct ControlErrorResponse {
     pub message: String,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Phone-side playback & stream settings synchronized in real time between PC and phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedPhoneSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<AudioSource>,
+    /// `Some(None)` = uncompressed PCM, `Some(Some(bps))` = Opus bps, `None` = unset/unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub bitrate: Option<Option<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_pc_volume: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_mode: Option<bool>,
+}
+
+/// PC-side output routing settings synchronized in real time to connected phones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedPcSettings {
+    /// `"normal"`, `"mute_hardware"`, or `"switch_output_device"`.
+    #[serde(default)]
+    pub output_mode: String,
+    #[serde(default)]
+    pub target_device_id: Option<String>,
+    #[serde(default)]
+    pub muted_by_app: bool,
+    #[serde(default)]
+    pub switched_to_device_name: Option<String>,
+    #[serde(default)]
+    pub output_devices: Vec<OutputDeviceInfo>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE", tag = "type", content = "payload")]
 pub enum WsEvent {
@@ -139,6 +188,8 @@ pub enum WsEvent {
     Disconnect,
     Error { message: String },
     VolumeChanged { level: f32 },
+    PhoneSettingsSynced(SyncedPhoneSettings),
+    PcSettingsSynced(SyncedPcSettings),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +197,13 @@ pub enum WsEvent {
 pub enum WsCommand {
     Heartbeat,
     Disconnect,
+    SyncPhoneSettings(SyncedPhoneSettings),
+    UpdatePcSettings {
+        #[serde(rename = "outputMode")]
+        output_mode: String,
+        #[serde(rename = "targetDeviceId", default)]
+        target_device_id: Option<String>,
+    },
 }
 
 #[cfg(test)]
@@ -363,6 +421,61 @@ mod tests {
             let json = serde_json::to_string(&cmd).unwrap();
             let parsed: WsCommand = serde_json::from_str(&json).unwrap();
             assert!(matches!(parsed, WsCommand::Disconnect));
+        }
+
+        #[test]
+        fn sync_phone_settings_should_round_trip() {
+            let cmd = WsCommand::SyncPhoneSettings(SyncedPhoneSettings {
+                source: Some(AudioSource::Desktop),
+                bitrate: Some(Some(192_000)),
+                buffer_preset: Some("fast".into()),
+                gain_db: Some(3.5),
+                match_pc_volume: Some(true),
+                exclusive_mode: Some(false),
+            });
+            let json = serde_json::to_string(&cmd).unwrap();
+            let parsed: WsCommand = serde_json::from_str(&json).unwrap();
+            assert!(matches!(
+                parsed,
+                WsCommand::SyncPhoneSettings(s)
+                    if s.buffer_preset.as_deref() == Some("fast")
+                    && s.gain_db == Some(3.5)
+                    && s.match_pc_volume == Some(true)
+            ));
+        }
+
+        #[test]
+        fn sync_phone_settings_preserves_raw_pcm_vs_omitted_bitrate() {
+            let pcm = SyncedPhoneSettings {
+                bitrate: Some(None),
+                ..Default::default()
+            };
+            let pcm_json = serde_json::to_string(&pcm).unwrap();
+            assert!(pcm_json.contains("\"bitrate\":null"), "got: {pcm_json}");
+            let parsed_pcm: SyncedPhoneSettings = serde_json::from_str(&pcm_json).unwrap();
+            assert_eq!(parsed_pcm.bitrate, Some(None));
+
+            let omitted = SyncedPhoneSettings::default();
+            let omitted_json = serde_json::to_string(&omitted).unwrap();
+            assert!(!omitted_json.contains("bitrate"), "got: {omitted_json}");
+            let parsed_omitted: SyncedPhoneSettings = serde_json::from_str(&omitted_json).unwrap();
+            assert_eq!(parsed_omitted.bitrate, None);
+        }
+
+        #[test]
+        fn update_pc_settings_should_round_trip() {
+            let cmd = WsCommand::UpdatePcSettings {
+                output_mode: "switch_output_device".into(),
+                target_device_id: Some("vb-cable".into()),
+            };
+            let json = serde_json::to_string(&cmd).unwrap();
+            let parsed: WsCommand = serde_json::from_str(&json).unwrap();
+            assert!(matches!(
+                parsed,
+                WsCommand::UpdatePcSettings { output_mode, target_device_id }
+                    if output_mode == "switch_output_device"
+                    && target_device_id.as_deref() == Some("vb-cable")
+            ));
         }
     }
 }

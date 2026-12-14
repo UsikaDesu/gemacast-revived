@@ -129,6 +129,26 @@ impl TrustedDeviceStore {
         })
     }
 
+    /// Return all currently trusted (non-revoked) devices sorted by name then ID.
+    pub fn list(&self) -> Vec<TrustedDevice> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let mut devices: Vec<TrustedDevice> = state
+            .devices
+            .values()
+            .filter(|d| !state.revoked.contains(&d.device_id))
+            .cloned()
+            .collect();
+        devices.sort_by(|left, right| {
+            left.device_name
+                .to_lowercase()
+                .cmp(&right.device_name.to_lowercase())
+                .then_with(|| left.device_id.0.cmp(&right.device_id.0))
+        });
+        devices
+    }
+
     pub fn trust(
         &self,
         device_id: DeviceId,

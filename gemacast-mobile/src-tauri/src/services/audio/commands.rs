@@ -297,6 +297,32 @@ pub async fn set_match_pc_volume(enabled: bool, state: State<'_, AppState>) -> R
     state.audio.set_match_pc_volume(enabled).await
 }
 
+#[tauri::command]
+pub async fn sync_phone_settings(
+    settings: gemacast_core::control::types::SyncedPhoneSettings,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    tracing::info!("[Cmd] sync_phone_settings: {:?}", settings);
+    state.audio.sync_phone_settings(settings).await
+}
+
+#[tauri::command]
+pub async fn update_pc_settings(
+    output_mode: String,
+    target_device_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    tracing::info!(
+        "[Cmd] update_pc_settings: mode={}, target={:?}",
+        output_mode,
+        target_device_id
+    );
+    state
+        .audio
+        .update_pc_settings(output_mode, target_device_id)
+        .await
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkLinkPairInfo {

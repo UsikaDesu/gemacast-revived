@@ -123,6 +123,31 @@ export type ProcessInfo = {
   hasAudioSession: boolean;
 };
 
+export type OutputDeviceInfo = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+};
+
+export type PcOutputMode = 'normal' | 'mute_hardware' | 'switch_output_device';
+
+export type SyncedPcSettings = {
+  outputMode: PcOutputMode;
+  targetDeviceId: string | null;
+  mutedByApp: boolean;
+  switchedToDeviceName: string | null;
+  outputDevices: OutputDeviceInfo[];
+};
+
+export type SyncedPhoneSettings = {
+  source?: AudioSource;
+  bitrate?: number | null;
+  bufferPreset?: string;
+  gainDb?: number;
+  matchPcVolume?: boolean;
+  exclusiveMode?: boolean;
+};
+
 export type AppState = {
   deviceInfo: DeviceInfo;
   status: Status;
@@ -147,4 +172,5 @@ export type AppState = {
   networkLinkPair: NetworkLinkPairInfo | null;
   exclusiveSupported: boolean;
   pcOutputVolume: number | null;
+  pcSettings: SyncedPcSettings | null;
 };

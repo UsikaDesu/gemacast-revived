@@ -1,3 +1,4 @@
+use gemacast_core::control::types::{SyncedPcSettings, SyncedPhoneSettings};
 use gemacast_core::domain::types::{DeviceId, DiscoveredDevice};
 
 pub trait FrontendNotifier: Send + Sync {
@@ -26,6 +27,10 @@ pub trait FrontendNotifier: Send + Sync {
     fn emit_ws_error(&self, message: String);
 
     fn emit_pc_volume_changed(&self, level: f32);
+
+    fn emit_phone_settings_synced(&self, settings: SyncedPhoneSettings);
+
+    fn emit_pc_settings_synced(&self, settings: SyncedPcSettings);
 
     fn emit_service_command(&self, command: String);
 }

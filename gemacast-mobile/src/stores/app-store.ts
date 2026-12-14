@@ -10,6 +10,7 @@ import type {
   NetworkLinkPairInfo,
   ProcessInfo,
   StreamerCapabilities,
+  SyncedPcSettings,
 } from '../core/types';
 import { Status, ConnectionMode } from '../core/types';
 import { GemaCastError } from '../core/error';
@@ -49,6 +50,7 @@ function createInitialState(deviceInfo: DeviceInfo): AppState {
     networkLinkPair: null,
     exclusiveSupported: true,
     pcOutputVolume: null,
+    pcSettings: null,
   };
 }
 
@@ -87,6 +89,7 @@ type AppActions = {
   setNetworkLinkPair: (pair: NetworkLinkPairInfo | null) => void;
   setExclusiveSupported: (supported: boolean) => void;
   setPcOutputVolume: (level: number | null) => void;
+  setPcSettings: (settings: SyncedPcSettings | null) => void;
 
   patch: (partial: Partial<AppState>) => void;
 };
@@ -129,6 +132,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           connectionHealth: 'ok',
           reconnectAttempts: 0,
           metrics: EMPTY_METRICS,
+          pcSettings: null,
         });
         return null;
       }
@@ -231,6 +235,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setNetworkLinkPair: (pair) => set({ networkLinkPair: pair }),
   setExclusiveSupported: (supported) => set({ exclusiveSupported: supported }),
   setPcOutputVolume: (level) => set({ pcOutputVolume: level }),
+  setPcSettings: (pcSettings) => set({ pcSettings }),
 
   patch: (partial) => set(partial),
 }));

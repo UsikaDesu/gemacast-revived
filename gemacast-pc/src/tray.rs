@@ -11,6 +11,29 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
 };
 
+/// Load the embedded PNG bytes into an [`egui::IconData`] for the desktop window & taskbar.
+pub fn load_window_icon() -> Option<eframe::egui::IconData> {
+    let image_bytes = include_bytes!("../../gemacast-mobile/src-tauri/icons/gemacast-pc.png");
+    let image = image::load_from_memory(image_bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Some(eframe::egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
+
+/// Load the embedded PNG bytes as an [`egui::ColorImage`] for rendering the header logo.
+pub fn load_logo_color_image() -> Option<eframe::egui::ColorImage> {
+    let image_bytes = include_bytes!("../../gemacast-mobile/src-tauri/icons/gemacast-pc.png");
+    let image = image::load_from_memory(image_bytes).ok()?.into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Some(eframe::egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        image.as_raw(),
+    ))
+}
+
 /// Load the tray icon from the embedded PNG.
 fn load_icon() -> Result<Icon, Box<dyn std::error::Error>> {
     let image_bytes = include_bytes!("../../gemacast-mobile/src-tauri/icons/gemacast-pc.png");
@@ -41,6 +64,7 @@ fn load_icon() -> Result<Icon, Box<dyn std::error::Error>> {
 pub struct TrayManager {
     _tray_icon: TrayIcon,
     tray_menu: Menu,
+    pub open_panel_item: MenuItem,
     pub device_menu_items: HashMap<DeviceId, CheckMenuItem>,
     pub connected_devices_submenu: Submenu,
     pub no_devices_placeholder: MenuItem,
@@ -72,6 +96,7 @@ impl TrayManager {
     /// Create the tray icon and initial menu.
     pub fn new() -> Result<Self, tray_icon::Error> {
         let tray_menu = Menu::new();
+        let open_panel_item = MenuItem::new("Open Control Panel", true, None);
         let broadcast_toggle_item = MenuItem::new("Stop Stream", true, None);
         let connected_devices_submenu = Submenu::new("Connected Phones", true);
         let no_devices_placeholder = MenuItem::new("No devices connected yet", false, None);
@@ -82,10 +107,12 @@ impl TrayManager {
             crate::autostart::is_autostart_enabled(),
             None,
         );
-        let quit_menu_item = MenuItem::new("quit", true, None);
+        let quit_menu_item = MenuItem::new("Quit", true, None);
 
         let _ = connected_devices_submenu.append(&no_devices_placeholder);
 
+        let _ = tray_menu.append(&open_panel_item);
+        let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&broadcast_toggle_item);
         let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&connected_devices_submenu);
@@ -108,6 +135,7 @@ impl TrayManager {
         Ok(Self {
             _tray_icon: tray_icon,
             tray_menu,
+            open_panel_item,
             device_menu_items: HashMap::new(),
             no_devices_placeholder,
             connected_devices_submenu,

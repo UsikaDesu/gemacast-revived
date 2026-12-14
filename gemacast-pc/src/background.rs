@@ -2,7 +2,6 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use tao::event_loop::EventLoopProxy;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinSet;
 
@@ -23,7 +22,7 @@ use crate::adapters::device::WsConnectionMap;
 use crate::adapters::{
     ChannelAudioController, EventLoopTrayNotifier, MultiTransportDeviceNotifier,
 };
-use crate::events::{AppCommand, TrayEvent};
+use crate::events::{AppCommand, TrayEvent, UiEventSender};
 use crate::state::SharedMapDeviceRegistry;
 use crate::tasks::{
     audio_engine, command_handler, control_dispatcher, device_watchdog, udp_listener,
@@ -53,24 +52,21 @@ impl PresenceProvider for PcPresenceProvider {
     }
 }
 
-pub fn spawn_background_engine(
-    event_loop_proxy: EventLoopProxy<TrayEvent>,
-    command_rx: mpsc::Receiver<AppCommand>,
-) {
+pub fn spawn_background_engine(ui_sender: UiEventSender, command_rx: mpsc::Receiver<AppCommand>) {
     std::thread::spawn(move || {
         tracing::info!("Spawning background engine runtime...");
-        let rt = match build_tokio_runtime(&event_loop_proxy) {
+        let rt = match build_tokio_runtime(&ui_sender) {
             Some(rt) => rt,
             None => return,
         };
 
         rt.block_on(async {
-            run_background_tasks(event_loop_proxy, command_rx).await;
+            run_background_tasks(ui_sender, command_rx).await;
         });
     });
 }
 
-fn build_tokio_runtime(proxy: &EventLoopProxy<TrayEvent>) -> Option<tokio::runtime::Runtime> {
+fn build_tokio_runtime(ui_sender: &UiEventSender) -> Option<tokio::runtime::Runtime> {
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .on_thread_start(|| {
@@ -85,17 +81,14 @@ fn build_tokio_runtime(proxy: &EventLoopProxy<TrayEvent>) -> Option<tokio::runti
                 "Fatal error: Failed to build background Tokio runtime: {}",
                 e
             );
-            let _ = proxy.send_event(TrayEvent::FatalError(e.to_string()));
+            let _ = ui_sender.send(TrayEvent::FatalError(e.to_string()));
             None
         }
     }
 }
 
-async fn run_background_tasks(
-    event_loop_proxy: EventLoopProxy<TrayEvent>,
-    command_rx: mpsc::Receiver<AppCommand>,
-) {
-    let result = BackgroundEngine::new(event_loop_proxy)
+async fn run_background_tasks(ui_sender: UiEventSender, command_rx: mpsc::Receiver<AppCommand>) {
+    let result = BackgroundEngine::new(ui_sender)
         .create_channels(command_rx)
         .create_adapters()
         .init_infrastructure()
@@ -113,18 +106,18 @@ struct BackgroundEngine {
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
-    event_loop_proxy: EventLoopProxy<TrayEvent>,
+    ui_sender: UiEventSender,
 }
 
 impl BackgroundEngine {
-    fn new(event_loop_proxy: EventLoopProxy<TrayEvent>) -> Self {
+    fn new(ui_sender: UiEventSender) -> Self {
         Self {
             registry: Arc::new(SharedMapDeviceRegistry::new()),
             is_broadcasting: Arc::new(AtomicBool::new(true)),
             ws_connections: Arc::new(Mutex::new(Default::default())),
             authorizer: SessionAuthorizer::default(),
             trusted_devices: TrustedDeviceStore::load_default(),
-            event_loop_proxy,
+            ui_sender,
         }
     }
 
@@ -144,7 +137,7 @@ impl BackgroundEngine {
             ws_connections: self.ws_connections,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
-            event_loop_proxy: self.event_loop_proxy,
+            ui_sender: self.ui_sender,
             command_rx,
             presence_tx,
             presence_rx,
@@ -168,7 +161,7 @@ struct EngineWithChannels {
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
-    event_loop_proxy: EventLoopProxy<TrayEvent>,
+    ui_sender: UiEventSender,
 
     command_rx: mpsc::Receiver<AppCommand>,
     presence_tx: mpsc::Sender<(ControlMessage, SocketAddr)>,
@@ -188,7 +181,7 @@ struct EngineWithChannels {
 impl EngineWithChannels {
     fn create_adapters(self) -> EngineWithAdapters {
         let tray: Arc<dyn crate::traits::TrayNotifier> =
-            Arc::new(EventLoopTrayNotifier::new(self.event_loop_proxy.clone()));
+            Arc::new(EventLoopTrayNotifier::new(self.ui_sender.clone()));
         let audio: Arc<dyn crate::traits::AudioController> =
             Arc::new(ChannelAudioController::new(self.audio_command_tx.clone()));
         let notifier: Arc<dyn crate::traits::DeviceNotifier> =
@@ -204,7 +197,7 @@ impl EngineWithChannels {
             ws_connections: self.ws_connections,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
-            event_loop_proxy: self.event_loop_proxy,
+            ui_sender: self.ui_sender,
             command_rx: self.command_rx,
             presence_tx: self.presence_tx,
             presence_rx: self.presence_rx,
@@ -231,7 +224,7 @@ struct EngineWithAdapters {
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
-    event_loop_proxy: EventLoopProxy<TrayEvent>,
+    ui_sender: UiEventSender,
 
     command_rx: mpsc::Receiver<AppCommand>,
     presence_tx: mpsc::Sender<(ControlMessage, SocketAddr)>,
@@ -346,7 +339,7 @@ impl EngineWithAdapters {
             ws_connections: self.ws_connections,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
-            event_loop_proxy: self.event_loop_proxy,
+            ui_sender: self.ui_sender,
             command_rx: self.command_rx,
             presence_rx: self.presence_rx,
             inbound_control_tx: self.inbound_control_tx,
@@ -380,7 +373,7 @@ struct EngineReady {
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
     #[allow(dead_code)]
-    event_loop_proxy: EventLoopProxy<TrayEvent>,
+    ui_sender: UiEventSender,
 
     command_rx: mpsc::Receiver<AppCommand>,
     presence_rx: mpsc::Receiver<(ControlMessage, SocketAddr)>,
@@ -512,15 +505,24 @@ impl EngineReady {
             self.authorizer.clone(),
         );
 
+        let user_cfg = crate::config::load_config();
+        let auto_mute = Arc::new(crate::auto_mute::AutoMuteManager::new(
+            user_cfg.effective_output_mode(),
+            user_cfg.streaming_output_device_id,
+        ));
+
         volume_watcher::spawn_volume_watcher(
             &mut set,
             PlatformOutputVolumeReader::new(),
             self.registry.clone(),
             self.ws_connections.clone(),
+            self.tray.clone(),
+            auto_mute.clone(),
         );
 
         let streamer_id = self.streamer_id;
         let streamer_name = self.device_name;
+        let pc_certificate_fingerprint = self.pc_certificate_fingerprint;
         let device_auth = crate::device_auth::DeviceAuthManager::default();
         let dispatcher = Arc::new(control_dispatcher::ControlDispatcher {
             registry: self.registry.clone(),
@@ -529,11 +531,13 @@ impl EngineReady {
             notifier: self.notifier.clone(),
             streamer_id: streamer_id.clone(),
             streamer_name: streamer_name.clone(),
-            pc_certificate_fingerprint: self.pc_certificate_fingerprint,
+            pc_certificate_fingerprint: pc_certificate_fingerprint.clone(),
             is_broadcasting: self.is_broadcasting.clone(),
             authorizer: self.authorizer.clone(),
             device_auth: device_auth.clone(),
             trusted_devices: self.trusted_devices.clone(),
+            ws_connections: self.ws_connections.clone(),
+            auto_mute: auto_mute.clone(),
         });
 
         control_dispatcher::spawn_control_dispatcher(
@@ -548,6 +552,7 @@ impl EngineReady {
             is_broadcasting: self.is_broadcasting,
             streamer_id,
             streamer_name,
+            pc_certificate_fingerprint,
             registry: self.registry,
             tray: self.tray.clone(),
             audio: self.audio,
@@ -555,7 +560,11 @@ impl EngineReady {
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
             device_auth,
+            auto_mute: auto_mute.clone(),
+            ws_connections: self.ws_connections.clone(),
         });
+
+        handler.publish_snapshot();
 
         let (engine_shutdown_tx, mut engine_shutdown_rx) = tokio::sync::oneshot::channel();
         command_handler::spawn_command_handler(
@@ -602,6 +611,7 @@ impl EngineReady {
         }
 
         kill_adb_server().await;
+        let _ = auto_mute.restore_on_shutdown();
 
         self.tray.notify_shutdown_complete();
 

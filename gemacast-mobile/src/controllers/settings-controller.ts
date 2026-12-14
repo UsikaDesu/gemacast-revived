@@ -1,8 +1,45 @@
 import { useAppStore } from '../stores/app-store';
 import { tauriBridge, resolveBitrate } from '../core/tauri-bridge';
 import { getPresetConfig } from '../core/presets';
-import { Status, type AppSettings, type BitratePreset, type PresetId } from '../core/types';
+import {
+  Status,
+  type AppSettings,
+  type BitratePreset,
+  type PcOutputMode,
+  type PresetId,
+  type SyncedPhoneSettings,
+} from '../core/types';
 import { useToastStore } from '../stores/toast-store';
+
+const KNOWN_BITRATE_PRESETS: readonly BitratePreset[] = [
+  '10',
+  '24',
+  '32',
+  '64',
+  '96',
+  '128',
+  '256',
+  '450',
+  '512',
+];
+
+function bitrateToPreset(bitrate: number | null): {
+  bitratePreset: BitratePreset;
+  customBitrateKbps?: number;
+} {
+  if (bitrate === null) {
+    return { bitratePreset: 'raw' };
+  }
+  const kbps = Math.round(bitrate / 1000);
+  const key = String(kbps) as BitratePreset;
+  if (KNOWN_BITRATE_PRESETS.includes(key)) {
+    return { bitratePreset: key };
+  }
+  return {
+    bitratePreset: 'custom',
+    customBitrateKbps: Math.min(512, Math.max(6, kbps)),
+  };
+}
 
 export class SettingsController {
   async update(patch: Partial<AppSettings>): Promise<boolean> {
@@ -64,10 +101,148 @@ export class SettingsController {
       }
 
       useAppStore.getState().updateSettings(patch);
+
+      if (connectedStreamer) {
+        const synced: SyncedPhoneSettings = {};
+        if (patch.bufferPreset !== undefined) synced.bufferPreset = nextSettings.bufferPreset;
+        if (patch.gainDb !== undefined) synced.gainDb = nextSettings.gainDb;
+        if (patch.matchPcVolume !== undefined) synced.matchPcVolume = nextSettings.matchPcVolume;
+        if (patch.exclusiveMode !== undefined) synced.exclusiveMode = nextSettings.exclusiveMode;
+
+        if (Object.keys(synced).length > 0) {
+          tauriBridge
+            .syncPhoneSettings({ settings: synced })
+            .catch((e) => console.warn('Failed to sync phone settings:', e));
+        }
+      }
+
       return true;
     } catch (error) {
       console.warn('Failed to apply settings', error);
       useToastStore.getState().show('warning', 'Setting was not applied');
+      return false;
+    }
+  }
+
+  async pushCurrentSettingsToPc(): Promise<void> {
+    const state = useAppStore.getState();
+    const { settings } = state;
+    let bitrate: number | null;
+    try {
+      bitrate = resolveBitrate(settings.bitratePreset, settings.customBitrateKbps);
+    } catch {
+      bitrate = 128_000;
+    }
+
+    try {
+      await tauriBridge.syncPhoneSettings({
+        settings: {
+          source: state.currentAudioSource,
+          bitrate,
+          bufferPreset: settings.bufferPreset,
+          gainDb: settings.gainDb,
+          matchPcVolume: settings.matchPcVolume,
+          exclusiveMode: settings.exclusiveMode,
+        },
+      });
+    } catch (error) {
+      console.warn('Failed to push initial phone settings:', error);
+    }
+  }
+
+  async applyRemotePhoneSettings(incoming: SyncedPhoneSettings): Promise<void> {
+    const state = useAppStore.getState();
+    const settingsPatch: Partial<AppSettings> = {};
+
+    if (incoming.source !== undefined) {
+      state.setCurrentAudioSource(incoming.source);
+    }
+
+    if ('bitrate' in incoming && incoming.bitrate !== undefined) {
+      const mapped = bitrateToPreset(incoming.bitrate);
+      settingsPatch.bitratePreset = mapped.bitratePreset;
+      if (mapped.customBitrateKbps !== undefined) {
+        settingsPatch.customBitrateKbps = mapped.customBitrateKbps;
+      }
+    }
+
+    if (
+      incoming.bufferPreset !== undefined &&
+      incoming.bufferPreset !== state.settings.bufferPreset
+    ) {
+      settingsPatch.bufferPreset = incoming.bufferPreset;
+      try {
+        const config = getPresetConfig(incoming.bufferPreset, state.settings.customJitterConfig);
+        await tauriBridge.updateJitterConfig({ jitterConfig: config });
+      } catch (error) {
+        console.warn('Failed to apply synced buffer preset:', error);
+      }
+    }
+
+    if (incoming.gainDb !== undefined && Number.isFinite(incoming.gainDb)) {
+      const clamped = Math.round(Math.min(12, Math.max(-12, incoming.gainDb)) * 10) / 10;
+      if (clamped !== state.settings.gainDb) {
+        settingsPatch.gainDb = clamped;
+        try {
+          await tauriBridge.setAudioGain({ gainDb: clamped });
+        } catch (error) {
+          console.warn('Failed to apply synced audio gain:', error);
+        }
+      }
+    }
+
+    if (
+      incoming.matchPcVolume !== undefined &&
+      incoming.matchPcVolume !== state.settings.matchPcVolume
+    ) {
+      settingsPatch.matchPcVolume = incoming.matchPcVolume;
+      try {
+        await tauriBridge.setMatchPcVolume({ enabled: incoming.matchPcVolume });
+      } catch (error) {
+        console.warn('Failed to apply synced matchPcVolume:', error);
+      }
+    }
+
+    if (
+      incoming.exclusiveMode !== undefined &&
+      incoming.exclusiveMode !== state.settings.exclusiveMode &&
+      state.exclusiveSupported
+    ) {
+      settingsPatch.exclusiveMode = incoming.exclusiveMode;
+      try {
+        await tauriBridge.restartSession({ exclusiveMode: incoming.exclusiveMode });
+      } catch (error) {
+        console.warn('Failed to apply synced exclusiveMode:', error);
+      }
+    }
+
+    if (Object.keys(settingsPatch).length > 0) {
+      useAppStore.getState().updateSettings(settingsPatch);
+    }
+  }
+
+  async updatePcSettings(
+    outputMode: PcOutputMode,
+    targetDeviceId: string | null,
+  ): Promise<boolean> {
+    const state = useAppStore.getState();
+    const prev = state.pcSettings;
+    if (prev) {
+      state.setPcSettings({
+        ...prev,
+        outputMode,
+        targetDeviceId,
+      });
+    }
+    try {
+      await tauriBridge.updatePcSettings({ outputMode, targetDeviceId });
+      return true;
+    } catch (error) {
+      console.warn('Failed to update PC output settings:', error);
+      if (prev) {
+        useAppStore.getState().setPcSettings(prev);
+      }
+      useToastStore.getState().show('warning', 'Failed to update PC output mode');
       return false;
     }
   }

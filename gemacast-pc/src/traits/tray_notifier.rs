@@ -54,4 +54,32 @@ pub trait TrayNotifier: Send + Sync {
 
     /// The app is already up to date (manual check result).
     fn notify_update_up_to_date(&self);
+
+    /// Send an updated diagnostics and state snapshot to the desktop control panel.
+    fn notify_panel_snapshot(&self, _snapshot: crate::events::PanelSnapshot) {}
+
+    /// Push a real-time PC output volume change to the desktop control panel.
+    fn notify_pc_volume_changed(&self, _level: Option<f32>) {}
+
+    /// Notify the desktop control panel of the current automatic PC output routing status.
+    fn notify_output_routing_changed(&self, _status: crate::auto_mute::OutputRoutingStatus) {}
+
+    /// Notify the desktop control panel that a phone's playback settings changed.
+    fn notify_phone_settings_updated(
+        &self,
+        _device_id: DeviceId,
+        _settings: gemacast_core::control::types::SyncedPhoneSettings,
+    ) {
+    }
+
+    /// Notify the desktop control panel that PC output mode/target was changed remotely.
+    fn notify_pc_config_updated(
+        &self,
+        _mode: crate::auto_mute::PcOutputMode,
+        _target_device_id: Option<String>,
+    ) {
+    }
+
+    /// Display a non-fatal action feedback message in the desktop control panel.
+    fn notify_action_feedback(&self, _message: String, _is_error: bool) {}
 }

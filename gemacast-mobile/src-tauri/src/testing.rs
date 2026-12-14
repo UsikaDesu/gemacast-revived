@@ -3,7 +3,9 @@ pub mod mocks {
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
-    use gemacast_core::control::types::{ConnectReq, PresenceResponse};
+    use gemacast_core::control::types::{
+        ConnectReq, PresenceResponse, SyncedPcSettings, SyncedPhoneSettings,
+    };
     use gemacast_core::domain::types::{
         AudioSource, ConnectionMode, DeviceId, DiscoveredDevice, JitterConfig, ProcessInfo,
         StreamerCapabilities,
@@ -36,6 +38,8 @@ pub mod mocks {
         WsDisconnect,
         WsError(String),
         PcVolumeChanged(f32),
+        PhoneSettingsSynced(SyncedPhoneSettings),
+        PcSettingsSynced(SyncedPcSettings),
         ServiceCommand(String),
     }
 
@@ -146,6 +150,20 @@ pub mod mocks {
                 .lock()
                 .unwrap()
                 .push(FrontendEvent::PcVolumeChanged(level));
+        }
+
+        fn emit_phone_settings_synced(&self, settings: SyncedPhoneSettings) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(FrontendEvent::PhoneSettingsSynced(settings));
+        }
+
+        fn emit_pc_settings_synced(&self, settings: SyncedPcSettings) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(FrontendEvent::PcSettingsSynced(settings));
         }
 
         fn emit_service_command(&self, command: String) {

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::PathBuf;
 
+use crate::auto_mute::PcOutputMode;
+
 /// Persistent user preferences.
 ///
 /// Unknown keys in the JSON file are silently ignored (forward-compatible).
@@ -24,6 +26,37 @@ pub struct UserConfig {
     /// Whether the one-time "running in background" welcome dialog has been shown.
     #[serde(default)]
     pub welcome_dialog_shown: bool,
+
+    /// Preferred UI color theme for the desktop control window.
+    #[serde(default = "default_true")]
+    pub dark_mode: bool,
+
+    /// Start hidden in the system tray instead of opening the control window.
+    #[serde(default)]
+    pub start_minimized: bool,
+
+    /// Legacy flag kept for backward compatibility with older config files.
+    #[serde(default)]
+    pub mute_pc_while_streaming: bool,
+
+    /// How Gemacast handles PC audio output while streaming is active.
+    #[serde(default)]
+    pub pc_output_mode: PcOutputMode,
+
+    /// Windows playback device ID used when `pc_output_mode == SwitchOutputDevice`.
+    #[serde(default)]
+    pub streaming_output_device_id: Option<String>,
+}
+
+impl UserConfig {
+    /// Resolve the effective output routing mode, honoring legacy `mute_pc_while_streaming`.
+    pub fn effective_output_mode(&self) -> PcOutputMode {
+        if self.pc_output_mode == PcOutputMode::Normal && self.mute_pc_while_streaming {
+            PcOutputMode::MuteHardware
+        } else {
+            self.pc_output_mode
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -35,6 +68,11 @@ impl Default for UserConfig {
         Self {
             launch_on_startup: true,
             welcome_dialog_shown: false,
+            dark_mode: true,
+            start_minimized: false,
+            mute_pc_while_streaming: false,
+            pc_output_mode: PcOutputMode::Normal,
+            streaming_output_device_id: None,
         }
     }
 }
@@ -124,11 +162,23 @@ mod tests {
         let original = UserConfig {
             launch_on_startup: false,
             welcome_dialog_shown: true,
+            dark_mode: false,
+            start_minimized: true,
+            mute_pc_while_streaming: false,
+            pc_output_mode: PcOutputMode::SwitchOutputDevice,
+            streaming_output_device_id: Some("{0.0.0.00000000}.{vb-cable}".into()),
         };
         let json = serde_json::to_string(&original).unwrap();
         let restored: UserConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(original.launch_on_startup, restored.launch_on_startup);
         assert_eq!(original.welcome_dialog_shown, restored.welcome_dialog_shown);
+        assert_eq!(original.dark_mode, restored.dark_mode);
+        assert_eq!(original.start_minimized, restored.start_minimized);
+        assert_eq!(original.pc_output_mode, restored.pc_output_mode);
+        assert_eq!(
+            original.streaming_output_device_id,
+            restored.streaming_output_device_id
+        );
     }
 
     #[test]

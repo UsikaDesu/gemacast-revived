@@ -13,6 +13,7 @@ import {
 import { ConnectionMode, Status } from '../core/types';
 import type { AudioSource, DiscoveredStreamer, Result } from '../core/types';
 import { ok, err } from '../core/types';
+import { settingsController } from './settings-controller';
 
 const store = useAppStore;
 const toast = useToastStore;
@@ -113,6 +114,8 @@ export class ConnectionController {
         .establishWebsocket({ streamerIp: ip, deviceId: state.deviceInfo.deviceId })
         .catch((e) => console.warn('WebSocket setup failed (non-fatal):', e));
 
+      void settingsController.pushCurrentSettingsToPc();
+
       saveLastStreamer(streamer);
       saveLastMode(connectionMode);
       rememberPcName(streamer.deviceId, streamer.deviceName);
@@ -197,6 +200,7 @@ export class ConnectionController {
           isSuspended: !forgetStreamer,
           networkLinkPair: null,
           pcOutputVolume: null,
+          pcSettings: null,
         });
         store.getState().resetMetrics();
         tauriBridge.notifyStreamingStopped().catch(console.warn);
@@ -232,6 +236,7 @@ export class ConnectionController {
         processList: [],
         networkLinkPair: null,
         pcOutputVolume: null,
+        pcSettings: null,
       });
       store.getState().resetMetrics();
       if (forgetStreamer) toast.getState().show('info', 'Disconnected');
@@ -252,6 +257,7 @@ export class ConnectionController {
         connectionHealth: 'lost',
         status: Status.Listening,
         connectedStreamer: null,
+        pcSettings: null,
       });
       store.getState().resetMetrics();
       tauriBridge.killPlayback().catch(console.warn);
@@ -275,6 +281,7 @@ export class ConnectionController {
       connectionHealth: 'ok',
       reconnectAttempts: 0,
       isSuspended: !forgetStreamer,
+      pcSettings: null,
     });
     store.getState().resetMetrics();
     tauriBridge.notifyStreamingStopped().catch(console.warn);
@@ -327,6 +334,7 @@ export class ConnectionController {
       connectionHealth: 'lost',
       reconnectAttempts: 0,
       isSuspended: true,
+      pcSettings: null,
     });
     store.getState().resetMetrics();
 
