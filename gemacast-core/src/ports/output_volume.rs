@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// An active host OS audio playback output device (e.g., Speakers, Headphones, VB-Cable).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutputDeviceInfo {
     pub id: String,
     pub name: String,
