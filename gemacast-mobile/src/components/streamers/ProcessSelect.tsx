@@ -23,6 +23,7 @@ export function ProcessSelect({
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [search, setSearch] = useState('');
+  const [showAllProcesses, setShowAllProcesses] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const startClosing = () => {
@@ -35,7 +36,12 @@ export function ProcessSelect({
     }, 150);
   };
 
-  const sortedProcesses = [...processList].sort((a, b) => {
+  const candidateProcesses = processList.filter((proc) => {
+    const lower = proc.name.toLowerCase();
+    return lower !== 'gemacast-pc' && lower !== 'gemacast-pc.exe';
+  });
+
+  const sortedProcesses = [...candidateProcesses].sort((a, b) => {
     if (a.hasAudioSession !== b.hasAudioSession) {
       return a.hasAudioSession ? -1 : 1;
     }
@@ -43,9 +49,16 @@ export function ProcessSelect({
   });
 
   const filteredProcesses = (() => {
-    if (!search.trim()) return sortedProcesses;
-    const q = search.toLowerCase();
-    return sortedProcesses.filter((p) => p.name.toLowerCase().includes(q));
+    const q = search.trim().toLowerCase();
+    if (q) {
+      return sortedProcesses.filter((p) => p.name.toLowerCase().includes(q));
+    }
+    if (showAllProcesses) {
+      return sortedProcesses;
+    }
+    return sortedProcesses.filter(
+      (p) => p.hasAudioSession || (currentSource.type === 'process' && currentSource.pid === p.pid),
+    );
   })();
 
   const currentLabel = (() => {
@@ -118,6 +131,24 @@ export function ProcessSelect({
                 text-card-foreground outline-none focus:bg-secondary
               `}
             />
+            <button
+              type="button"
+              aria-pressed={showAllProcesses}
+              className={`
+                shrink-0 border-l border-border px-2 text-[0.65rem] font-medium transition-colors
+                ${
+                  showAllProcesses
+                    ? 'bg-accent text-accent-foreground'
+                    : 'bg-transparent text-muted-foreground hover:bg-accent hover:text-card-foreground'
+                }
+              `}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowAllProcesses((prev) => !prev);
+              }}
+            >
+              All
+            </button>
             <button
               type="button"
               aria-label="Refresh process list"
@@ -217,7 +248,11 @@ export function ProcessSelect({
             )}
 
             {filteredProcesses.length === 0 && (
-              <p className="px-3 py-2 text-xs text-muted-foreground">No processes found</p>
+              <p className="px-3 py-2 text-xs text-muted-foreground">
+                {search.trim() || showAllProcesses
+                  ? 'No processes found'
+                  : 'No active audio apps. Tap "All" to show all processes.'}
+              </p>
             )}
           </div>
         </div>

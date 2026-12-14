@@ -180,7 +180,7 @@ export class SettingsController {
     }
 
     if (incoming.gainDb !== undefined && Number.isFinite(incoming.gainDb)) {
-      const clamped = Math.round(Math.min(12, Math.max(-12, incoming.gainDb)) * 10) / 10;
+      const clamped = Math.round(Math.min(12, Math.max(-24, incoming.gainDb)) * 10) / 10;
       if (clamped !== state.settings.gainDb) {
         settingsPatch.gainDb = clamped;
         try {

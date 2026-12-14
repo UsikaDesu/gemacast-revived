@@ -44,14 +44,27 @@ describe('ProcessSelect', () => {
     expect(screen.getByText('Spotify.exe (PID: 100)')).toBeTruthy();
   });
 
-  it('opens dropdown when clicked', () => {
-    render(<ProcessSelect {...defaultProps} />);
+  it('opens dropdown when clicked and shows only active audio apps by default', () => {
+    render(
+      <ProcessSelect
+        {...defaultProps}
+        processList={[
+          ...defaultProps.processList,
+          { pid: 300, name: 'gemacast-pc', hasAudioSession: true },
+        ]}
+      />,
+    );
     const trigger = screen.getByRole('button');
     fireEvent.click(trigger);
 
-    // Dropdown should be open
     expect(screen.getByPlaceholderText('Search process...')).toBeTruthy();
     expect(screen.getByText('Spotify.exe')).toBeTruthy();
+    expect(screen.queryByText('Notepad.exe')).toBeNull();
+    expect(screen.queryByText('gemacast-pc')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('Notepad.exe')).toBeTruthy();
+    expect(screen.queryByText('gemacast-pc')).toBeNull();
   });
 
   it('filters processes based on search', () => {

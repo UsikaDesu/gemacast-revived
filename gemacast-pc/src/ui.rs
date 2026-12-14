@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use gemacast_core::control::types::SyncedPhoneSettings;
@@ -49,6 +50,8 @@ pub struct ConnectedDeviceView {
     pub selected_bitrate: Option<i32>,
     pub buffer_preset: String,
     pub gain_db: f32,
+    pub last_gain_sent: f32,
+    pub last_gain_sent_at: Instant,
     pub match_pc_volume: bool,
     pub exclusive_mode: bool,
 }
@@ -65,7 +68,9 @@ impl ConnectedDeviceView {
             self.buffer_preset = buffer_preset;
         }
         if let Some(gain_db) = settings.gain_db {
-            self.gain_db = gain_db.clamp(-12.0, 12.0);
+            let clamped = gain_db.clamp(-24.0, 12.0);
+            self.gain_db = clamped;
+            self.last_gain_sent = clamped;
         }
         if let Some(match_pc_volume) = settings.match_pc_volume {
             self.match_pc_volume = match_pc_volume;
@@ -201,6 +206,8 @@ impl UiState {
                 selected_bitrate: Some(128_000),
                 buffer_preset: "auto".to_string(),
                 gain_db: 0.0,
+                last_gain_sent: 0.0,
+                last_gain_sent_at: Instant::now(),
                 match_pc_volume: false,
                 exclusive_mode: false,
             },
@@ -1045,11 +1052,19 @@ fn render_devices_and_audio_tab(
                             ui.add_space(10.0);
                             ui.label(RichText::new("Gain:").size(12.0).color(p.muted));
                             let gain_resp = ui.add(
-                                egui::Slider::new(&mut dev.gain_db, -12.0..=12.0)
+                                egui::Slider::new(&mut dev.gain_db, -24.0..=12.0)
                                     .step_by(0.5)
                                     .suffix(" dB"),
                             );
-                            if gain_resp.changed() {
+                            let gain_diff = (dev.gain_db - dev.last_gain_sent).abs() >= 0.05;
+                            let should_flush_gain = gain_diff
+                                && (gain_resp.drag_stopped()
+                                    || !gain_resp.dragged()
+                                    || dev.last_gain_sent_at.elapsed()
+                                        >= Duration::from_millis(60));
+                            if should_flush_gain {
+                                dev.last_gain_sent = dev.gain_db;
+                                dev.last_gain_sent_at = Instant::now();
                                 actions.push(UiAction::SyncPhoneSettings {
                                     device_id: dev.device_id.clone(),
                                     settings: SyncedPhoneSettings {

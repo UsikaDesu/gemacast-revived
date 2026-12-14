@@ -1,10 +1,10 @@
-import { useState, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSettingsController } from '../../controllers';
 
 const MIN_DB = -24;
 const MAX_DB = 12;
 const STEP = 0.5;
-const DEBOUNCE_MS = 100;
+const DEBOUNCE_MS = 80;
 
 function formatDb(db: number): string {
   if (db === 0) return '±0 dB';
@@ -14,26 +14,62 @@ function formatDb(db: number): string {
 
 export function GainSlider() {
   const { settings, update } = useSettingsController();
-  const [localDb, setLocalDb] = useState(settings.gainDb);
+  const [dragDb, setDragDb] = useState<number | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingValueRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const displayedDb = dragDb ?? settings.gainDb;
+
+  const commitGain = (value: number) => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    pendingValueRef.current = null;
+    void update({ gainDb: value }).finally(() => {
+      setDragDb((current) => (current === value ? null : current));
+    });
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = parseFloat(e.target.value);
-    setLocalDb(value);
+    setDragDb(value);
+    pendingValueRef.current = value;
 
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      void update({ gainDb: value });
+      debounceRef.current = null;
+      const latest = pendingValueRef.current;
+      if (latest !== null) {
+        pendingValueRef.current = null;
+        void update({ gainDb: latest }).finally(() => {
+          setDragDb((current) => (current === latest ? null : current));
+        });
+      }
     }, DEBOUNCE_MS);
   };
 
+  const handleRelease = () => {
+    if (pendingValueRef.current !== null) {
+      commitGain(pendingValueRef.current);
+    } else if (dragDb !== null && debounceRef.current === null) {
+      setDragDb(null);
+    }
+  };
+
   const handleReset = () => {
-    setLocalDb(0);
-    void update({ gainDb: 0 });
+    setDragDb(0);
+    commitGain(0);
   };
 
   // Calculate offset ratios (0 to 1)
-  const offset = (localDb - MIN_DB) / (MAX_DB - MIN_DB);
+  const offset = (displayedDb - MIN_DB) / (MAX_DB - MIN_DB);
   const zeroOffset = (0 - MIN_DB) / (MAX_DB - MIN_DB);
 
   return (
@@ -41,16 +77,16 @@ export function GainSlider() {
       <div className="flex items-center justify-between">
         <span
           className={`text-sm font-semibold tabular-nums ${
-            localDb === 0
+            displayedDb === 0
               ? 'text-muted-foreground'
-              : localDb > 0
+              : displayedDb > 0
                 ? 'text-accent-yellow'
                 : 'text-accent-aqua'
           }`}
         >
-          {formatDb(localDb)}
+          {formatDb(displayedDb)}
         </span>
-        {localDb !== 0 && (
+        {displayedDb !== 0 && (
           <button
             type="button"
             className="text-xs text-muted-foreground hover:text-foreground transition-colors"
@@ -74,8 +110,11 @@ export function GainSlider() {
           min={MIN_DB}
           max={MAX_DB}
           step={STEP}
-          value={localDb}
+          value={displayedDb}
           onChange={handleChange}
+          onPointerUp={handleRelease}
+          onTouchEnd={handleRelease}
+          onBlur={handleRelease}
           className="gain-slider w-full"
           aria-label="Audio gain"
           style={
