@@ -335,7 +335,11 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     visuals.widgets.active.fg_stroke = stroke(1.5, p.ink);
     visuals.selection.bg_fill = p.info_bg;
     visuals.selection.stroke = stroke(1.2, p.info_fg);
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style.interaction.selectable_labels = false;
+    });
 }
 
 const BITRATE_PRESETS: &[(Option<i32>, &str)] = &[

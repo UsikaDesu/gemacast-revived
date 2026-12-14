@@ -30,6 +30,7 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
 - **JANGAN** mengganti atau memecah GUI desktop native `eframe`/`egui` kembali menjadi aplikasi berbasis browser/webview (Edge `--app`, Chrome, Electron, local web server) maupun wrapper Python/PyInstaller.
 - **JANGAN** mengubah perilaku tombol tutup jendela (`X`): menutup jendela harus menyembunyikan ke system tray, sedangkan keluar penuh hanya lewat tombol *Keluar Aplikasi (Quit)* atau menu tray *Quit*.
 - **JANGAN** menghapus `.wrap_mode(egui::TextWrapMode::Extend)` pada `secondary_button_enabled` di `gemacast-pc/src/ui.rs`, dan **JANGAN** membungkus tombol di dalam `ui.add_enabled_ui(...)` di dalam `horizontal_wrapped` atau memindah baris `render_output_routing_controls` ke kolom sempit (penyebab teks tombol terpotong vertikal).
+- **JANGAN** mengaktifkan kembali `style.interaction.selectable_labels = true` di `apply_theme` (`gemacast-pc/src/ui.rs`); biarkan `false` agar kursor mouse tetap panah desktop native (bukan I-beam seperti halaman web), sementara aksi salin disediakan lewat tombol `Salin`.
 - **JANGAN** menghapus dukungan bundled ADB (`adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) di samping `gemacast-pc.exe`.
 
 ### B. Protokol Sinkronisasi 2 Arah & Anti Echo-Loop (`gemacast-core`, `gemacast-pc`, `gemacast-mobile`)
