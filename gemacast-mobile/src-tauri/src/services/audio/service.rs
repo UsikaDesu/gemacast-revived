@@ -44,6 +44,9 @@ fn merge_synced_phone_settings(target: &mut SyncedPhoneSettings, incoming: Synce
     if incoming.exclusive_mode.is_some() {
         target.exclusive_mode = incoming.exclusive_mode;
     }
+    if incoming.exclusive_supported.is_some() {
+        target.exclusive_supported = incoming.exclusive_supported;
+    }
 }
 
 const RECOVERY_PROBE_INTERVAL: Duration = Duration::from_secs(2);

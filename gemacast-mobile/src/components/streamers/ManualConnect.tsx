@@ -12,9 +12,12 @@ export function ManualConnect() {
       visible={!hasLiveSession(status)}
       ip={controller.ip}
       loading={controller.isLoading}
+      scanningQr={controller.isScanningQr}
       disabled={controller.isDisabled}
+      scanDisabled={controller.isScanDisabled}
       onIpChange={controller.setIp}
       onConnect={() => void controller.handleConnect()}
+      onScanQr={() => void controller.handleScanQr()}
     />
   );
 }

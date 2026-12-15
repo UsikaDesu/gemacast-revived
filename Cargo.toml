@@ -7,9 +7,9 @@ version = "0.6.0"
 edition = "2024"
 authors = ["Echa Apriliyanto <echa.apriliyanto.dev@gmail.com>"]
 license = "GPL-3.0-or-later"
-homepage = "https://github.com/apirJS/gemacast"
+homepage = "https://github.com/UsikaDesu/gemacast-revived"
 description = "Low-latency real-time audio streaming from PC to Android over a local network and ADB."
-repository = "https://github.com/apirJS/gemacast"
+repository = "https://github.com/UsikaDesu/gemacast-revived"
 keywords = ["audio", "streaming"]
 categories = ["multimedia"]
 

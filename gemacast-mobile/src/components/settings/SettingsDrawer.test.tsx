@@ -66,6 +66,15 @@ describe('SettingsDrawer', () => {
     expect(scroller().className).toContain('overscroll-contain');
   });
 
+  it('links to the gemacast-revived repository and credits the original author', () => {
+    render(<SettingsDrawer />);
+    const forkLink = screen.getByRole('link', { name: /UsikaDesu\/gemacast-revived/i });
+    expect(forkLink.getAttribute('href')).toBe('https://github.com/UsikaDesu/gemacast-revived');
+
+    const upstreamLink = screen.getByRole('link', { name: /^Gemacast$/i });
+    expect(upstreamLink.getAttribute('href')).toBe('https://github.com/apirJS/gemacast');
+  });
+
   describe('sliding', () => {
     it('keeps a closed drawer off-screen and inert, so it cannot swallow taps', () => {
       render(<SettingsDrawer />);

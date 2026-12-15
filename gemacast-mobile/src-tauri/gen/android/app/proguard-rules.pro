@@ -40,3 +40,6 @@
 -keepclassmembers class com.apir.gemacast.MainActivity {
     public <methods>;
 }
+
+# --- ZXing QR Scanner Activity ---
+-keep class com.journeyapps.barcodescanner.** { *; }

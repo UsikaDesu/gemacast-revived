@@ -146,6 +146,7 @@ export type SyncedPhoneSettings = {
   gainDb?: number;
   matchPcVolume?: boolean;
   exclusiveMode?: boolean;
+  exclusiveSupported?: boolean;
 };
 
 export type AppState = {

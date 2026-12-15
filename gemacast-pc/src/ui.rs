@@ -1,20 +1,26 @@
-//! Native Rust desktop control panel rendered with `egui`.
+//! Native Rust desktop audio utility UI rendered with `egui`.
 //!
-//! Styled with Gemacast's Gruvbox Light and Dark palette so the desktop panel
-//! shares visual identity with the website and Android app without needing a browser.
+//! Layout inspired by modern desktop audio utilities (Elgato Wave Link,
+//! SteelSeries Sonar, Discord): slim left navigation sidebar, elevated surface
+//! cards without heavy borders, clean PC status header, and Volume Mixer rows.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Vec2, pos2,
+};
 use gemacast_core::control::types::SyncedPhoneSettings;
 use gemacast_core::domain::types::{AudioSource, DeviceId, TransportType};
 use gemacast_core::network::Ports;
 
 use crate::auto_mute::{PcOutputMode, find_preferred_virtual_output};
 use crate::events::PanelSnapshot;
+use crate::theme::{Theme, card_frame, draw_audio_bars, draw_status_dot, stroke, subtle_divider};
+
+pub use crate::theme::apply_theme;
 
 /// Active tab inside the PC control panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,6 +60,8 @@ pub struct ConnectedDeviceView {
     pub last_gain_sent_at: Instant,
     pub match_pc_volume: bool,
     pub exclusive_mode: bool,
+    /// Reported by the connected phone: `Some(false)` locks Exclusive Mode on PC.
+    pub exclusive_supported: Option<bool>,
 }
 
 impl ConnectedDeviceView {
@@ -75,8 +83,18 @@ impl ConnectedDeviceView {
         if let Some(match_pc_volume) = settings.match_pc_volume {
             self.match_pc_volume = match_pc_volume;
         }
+        if let Some(supported) = settings.exclusive_supported {
+            self.exclusive_supported = Some(supported);
+            if !supported {
+                self.exclusive_mode = false;
+            }
+        }
         if let Some(exclusive_mode) = settings.exclusive_mode {
-            self.exclusive_mode = exclusive_mode;
+            self.exclusive_mode = if self.exclusive_supported == Some(false) {
+                false
+            } else {
+                exclusive_mode
+            };
         }
     }
 
@@ -87,7 +105,7 @@ impl ConnectedDeviceView {
             match self.transport {
                 Some(TransportType::Usb) => "USB",
                 Some(TransportType::Adb) => "ADB",
-                Some(TransportType::Wifi) | None => "WIFI",
+                Some(TransportType::Wifi) | None => "Wi-Fi",
             }
         }
     }
@@ -128,6 +146,13 @@ pub enum UiAction {
     DismissBanner,
 }
 
+/// Cached QR matrix so the painter draws directly without regenerating every frame.
+pub struct CachedQrCode {
+    pub payload: String,
+    pub width: usize,
+    pub modules: Vec<bool>,
+}
+
 /// All mutable view state needed to draw the control panel.
 pub struct UiState {
     pub active_tab: ControlTab,
@@ -144,6 +169,7 @@ pub struct UiState {
     pub update_state: UpdateUiState,
     pub banner: Option<(String, bool)>,
     pub logo_texture: Option<egui::TextureHandle>,
+    pub qr_cache: Option<CachedQrCode>,
 }
 
 impl UiState {
@@ -174,6 +200,7 @@ impl UiState {
             update_state: UpdateUiState::Idle,
             banner: None,
             logo_texture: None,
+            qr_cache: None,
         }
     }
 
@@ -210,6 +237,7 @@ impl UiState {
                 last_gain_sent_at: Instant::now(),
                 match_pc_volume: false,
                 exclusive_mode: false,
+                exclusive_supported: None,
             },
         );
     }
@@ -223,123 +251,6 @@ impl UiState {
     pub fn remove_device(&mut self, device_id: &DeviceId) {
         self.connected_devices.remove(&device_id.0);
     }
-}
-
-/// Gruvbox palette tokens (every text/background pair verified >= 4.5:1 WCAG AA).
-struct Palette {
-    bg: Color32,
-    surface: Color32,
-    inset: Color32,
-    ink: Color32,
-    muted: Color32,
-    border: Color32,
-    border_strong: Color32,
-    accent: Color32,
-    accent_ink: Color32,
-    primary: Color32,
-    primary_ink: Color32,
-    ok_bg: Color32,
-    ok_fg: Color32,
-    ok_border: Color32,
-    err_bg: Color32,
-    err_fg: Color32,
-    err_border: Color32,
-    info_bg: Color32,
-    info_fg: Color32,
-    info_border: Color32,
-}
-
-impl Palette {
-    fn for_theme(dark: bool) -> Self {
-        if dark {
-            Self {
-                bg: Color32::from_rgb(0x1d, 0x20, 0x21),
-                surface: Color32::from_rgb(0x28, 0x28, 0x28),
-                inset: Color32::from_rgb(0x32, 0x30, 0x2f),
-                ink: Color32::from_rgb(0xeb, 0xdb, 0xb2),
-                muted: Color32::from_rgb(0xbd, 0xae, 0x93),
-                border: Color32::from_rgb(0x50, 0x49, 0x45),
-                border_strong: Color32::from_rgb(0xeb, 0xdb, 0xb2),
-                accent: Color32::from_rgb(0xfb, 0x49, 0x34),
-                accent_ink: Color32::from_rgb(0x1d, 0x20, 0x21),
-                primary: Color32::from_rgb(0xeb, 0xdb, 0xb2),
-                primary_ink: Color32::from_rgb(0x1d, 0x20, 0x21),
-                ok_bg: Color32::from_rgb(0x2b, 0x2e, 0x1f),
-                ok_fg: Color32::from_rgb(0xb8, 0xbb, 0x26),
-                ok_border: Color32::from_rgb(0x79, 0x74, 0x0e),
-                err_bg: Color32::from_rgb(0x3b, 0x22, 0x21),
-                err_fg: Color32::from_rgb(0xfb, 0x80, 0x72),
-                err_border: Color32::from_rgb(0xcc, 0x24, 0x1d),
-                info_bg: Color32::from_rgb(0x1f, 0x2d, 0x2c),
-                info_fg: Color32::from_rgb(0x83, 0xa5, 0x98),
-                info_border: Color32::from_rgb(0x45, 0x85, 0x88),
-            }
-        } else {
-            Self {
-                bg: Color32::from_rgb(0xfb, 0xf1, 0xc7),
-                surface: Color32::from_rgb(0xeb, 0xdb, 0xb2),
-                inset: Color32::from_rgb(0xf5, 0xeb, 0xd0),
-                ink: Color32::from_rgb(0x3c, 0x38, 0x36),
-                muted: Color32::from_rgb(0x50, 0x49, 0x45),
-                border: Color32::from_rgb(0xbd, 0xae, 0x93),
-                border_strong: Color32::from_rgb(0x3c, 0x38, 0x36),
-                accent: Color32::from_rgb(0x9d, 0x00, 0x06),
-                accent_ink: Color32::from_rgb(0xfb, 0xf1, 0xc7),
-                primary: Color32::from_rgb(0x3c, 0x38, 0x36),
-                primary_ink: Color32::from_rgb(0xfb, 0xf1, 0xc7),
-                ok_bg: Color32::from_rgb(0xe5, 0xdf, 0xb8),
-                ok_fg: Color32::from_rgb(0x4a, 0x52, 0x0b),
-                ok_border: Color32::from_rgb(0x8d, 0x8c, 0x45),
-                err_bg: Color32::from_rgb(0xf2, 0xd8, 0xd3),
-                err_fg: Color32::from_rgb(0x9d, 0x00, 0x06),
-                err_border: Color32::from_rgb(0xcc, 0x24, 0x1d),
-                info_bg: Color32::from_rgb(0xd8, 0xe6, 0xe2),
-                info_fg: Color32::from_rgb(0x07, 0x5a, 0x6b),
-                info_border: Color32::from_rgb(0x42, 0x7b, 0x58),
-            }
-        }
-    }
-}
-
-fn stroke(width: f32, color: Color32) -> Stroke {
-    Stroke::new(width, color)
-}
-
-/// Apply the Gruvbox theme to `egui`'s global visuals.
-pub fn apply_theme(ctx: &egui::Context, dark: bool) {
-    let p = Palette::for_theme(dark);
-    let mut visuals = if dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    visuals.panel_fill = p.bg;
-    visuals.window_fill = p.surface;
-    visuals.faint_bg_color = p.inset;
-    visuals.extreme_bg_color = p.inset;
-    visuals.override_text_color = Some(p.ink);
-    visuals.window_stroke = stroke(1.5, p.border_strong);
-    visuals.widgets.noninteractive.bg_fill = p.surface;
-    visuals.widgets.noninteractive.bg_stroke = stroke(1.0, p.border);
-    visuals.widgets.noninteractive.fg_stroke = stroke(1.0, p.ink);
-    visuals.widgets.inactive.bg_fill = p.bg;
-    visuals.widgets.inactive.weak_bg_fill = p.bg;
-    visuals.widgets.inactive.bg_stroke = stroke(1.2, p.border_strong);
-    visuals.widgets.inactive.fg_stroke = stroke(1.2, p.ink);
-    visuals.widgets.hovered.bg_fill = p.inset;
-    visuals.widgets.hovered.weak_bg_fill = p.inset;
-    visuals.widgets.hovered.bg_stroke = stroke(1.5, p.border_strong);
-    visuals.widgets.hovered.fg_stroke = stroke(1.5, p.ink);
-    visuals.widgets.active.bg_fill = p.surface;
-    visuals.widgets.active.bg_stroke = stroke(1.5, p.border_strong);
-    visuals.widgets.active.fg_stroke = stroke(1.5, p.ink);
-    visuals.selection.bg_fill = p.info_bg;
-    visuals.selection.stroke = stroke(1.2, p.info_fg);
-    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    ctx.set_visuals(visuals);
-    ctx.style_mut(|style| {
-        style.interaction.selectable_labels = false;
-    });
 }
 
 const BITRATE_PRESETS: &[(Option<i32>, &str)] = &[
@@ -389,14 +300,22 @@ fn bitrate_label(bitrate: Option<i32>) -> String {
 fn source_label(source: &AudioSource) -> String {
     match source {
         AudioSource::Desktop => "Desktop Audio (Semua Suara PC)".to_string(),
-        AudioSource::Process { name, pid } => format!("{name} (PID {pid})"),
+        AudioSource::Process { name, .. } => name.clone(),
     }
 }
 
-/// Render the entire control panel and return any user actions triggered this frame.
+fn output_mode_label(mode: PcOutputMode) -> &'static str {
+    match mode {
+        PcOutputMode::Normal => "Normal (Speaker PC menyala)",
+        PcOutputMode::MuteHardware => "Mute Hardware (Mute speaker PC)",
+        PcOutputMode::SwitchOutputDevice => "Pindah ke Output Virtual",
+    }
+}
+
+/// Render the entire desktop utility UI and return any user actions triggered this frame.
 pub fn render(ctx: &egui::Context, state: &mut UiState) -> Vec<UiAction> {
     let mut actions = Vec::new();
-    let p = Palette::for_theme(state.dark_mode);
+    let t = Theme::for_mode(state.dark_mode);
 
     if state.logo_texture.is_none()
         && let Some(img) = crate::tray::load_logo_color_image()
@@ -409,142 +328,42 @@ pub fn render(ctx: &egui::Context, state: &mut UiState) -> Vec<UiAction> {
         actions.push(UiAction::DismissBanner);
     }
 
-    // ── Header Bar ──────────────────────────────────────────────────────────
-    egui::TopBottomPanel::top("header_bar")
-        .frame(
-            egui::Frame::NONE
-                .fill(p.surface)
-                .inner_margin(Margin::symmetric(18, 12))
-                .stroke(stroke(1.5, p.border_strong)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(tex) = &state.logo_texture {
-                    ui.image((tex.id(), Vec2::splat(30.0)));
-                    ui.add_space(4.0);
-                }
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Gemacast PC")
-                                .size(18.0)
-                                .strong()
-                                .color(p.ink),
-                        );
-                        ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .size(12.0)
-                                .color(p.muted),
-                        );
-                    });
-                    ui.label(
-                        RichText::new(format!("Host: {}", state.snapshot.streamer_name))
-                            .size(12.0)
-                            .color(p.muted),
-                    );
-                });
+    // ── Footer Status Bar (bottom full width) ───────────────────────────────
+    render_footer_bar(ctx, state, &t);
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(ui, "Ke Tray", &p).clicked() {
-                        actions.push(UiAction::HideToTray);
-                    }
-                    let theme_text = if state.dark_mode {
-                        "Mode Terang"
-                    } else {
-                        "Mode Gelap"
-                    };
-                    if secondary_button(ui, theme_text, &p).clicked() {
-                        actions.push(UiAction::ToggleTheme);
-                    }
-                    if secondary_button(ui, "Segarkan", &p).clicked() {
-                        actions.push(UiAction::RefreshDiagnostics);
-                    }
-                });
-            });
-        });
+    // ── Left Navigation Sidebar ─────────────────────────────────────────────
+    render_left_sidebar(ctx, state, &t, &mut actions);
 
-    // ── Footer Strip ────────────────────────────────────────────────────────
-    egui::TopBottomPanel::bottom("footer_bar")
-        .frame(
-            egui::Frame::NONE
-                .fill(p.surface)
-                .inner_margin(Margin::symmetric(18, 7))
-                .stroke(stroke(1.0, p.border)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Menutup jendela (X) menyembunyikan Gemacast ke system tray.")
-                        .size(11.5)
-                        .color(p.muted),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("Terhubung: {} HP", state.connected_devices.len()))
-                            .size(11.5)
-                            .strong()
-                            .color(p.ink),
-                    );
-                });
-            });
-        });
-
-    // ── Central Content ─────────────────────────────────────────────────────
+    // ── Main Content Canvas ─────────────────────────────────────────────────
     egui::CentralPanel::default()
         .frame(
             egui::Frame::NONE
-                .fill(p.bg)
-                .inner_margin(Margin::symmetric(18, 14)),
+                .fill(t.bg)
+                .inner_margin(Margin::symmetric(20, 18)),
         )
         .show(ctx, |ui| {
-            // Dismissible feedback banner
+            // Dismissible feedback toast banner
             if let Some((msg, is_error)) = state.banner.clone() {
-                let (bg, fg, border) = if is_error {
-                    (p.err_bg, p.err_fg, p.err_border)
-                } else {
-                    (p.ok_bg, p.ok_fg, p.ok_border)
-                };
-                egui::Frame::NONE
-                    .fill(bg)
-                    .stroke(stroke(1.2, border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(msg).color(fg).strong().size(12.5));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("Tutup").clicked() {
-                                        actions.push(UiAction::DismissBanner);
-                                    }
-                                },
-                            );
-                        });
-                    });
-                ui.add_space(10.0);
+                render_feedback_banner(ui, &msg, is_error, &t, &mut actions);
+                ui.add_space(12.0);
             }
 
-            // Hero Status & Broadcast Control Card
-            render_hero_card(ui, ctx, state, &p, &mut actions);
-            ui.add_space(12.0);
+            // Focused Hero Status Card
+            render_hero_card(ui, ctx, state, &t, &mut actions);
+            ui.add_space(14.0);
 
-            // Tab Bar
-            render_tab_bar(ui, state, &p);
-            ui.add_space(10.0);
-
-            // Active Tab Body (scrollable)
+            // Scrollable Tab Body
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match state.active_tab {
                     ControlTab::DevicesAndAudio => {
-                        render_devices_and_audio_tab(ui, state, &p, &mut actions);
+                        render_devices_and_audio_tab(ui, state, &t, &mut actions);
                     }
                     ControlTab::NetworkAndPorts => {
-                        render_network_tab(ui, ctx, state, &p);
+                        render_network_tab(ui, ctx, state, &t);
                     }
                     ControlTab::Settings => {
-                        render_settings_tab(ui, state, &p, &mut actions);
+                        render_settings_tab(ui, state, &t, &mut actions);
                     }
                 });
         });
@@ -552,18 +371,399 @@ pub fn render(ctx: &egui::Context, state: &mut UiState) -> Vec<UiAction> {
     actions
 }
 
-fn output_mode_label(mode: PcOutputMode) -> &'static str {
-    match mode {
-        PcOutputMode::Normal => "Normal (Speaker PC menyala)",
-        PcOutputMode::MuteHardware => "Mute Hardware (Mute speaker PC)",
-        PcOutputMode::SwitchOutputDevice => "Pindah ke Output Virtual",
+fn render_footer_bar(ctx: &egui::Context, state: &UiState, t: &Theme) {
+    egui::TopBottomPanel::bottom("footer_bar")
+        .exact_height(30.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(t.sidebar_bg)
+                .inner_margin(Margin::symmetric(16, 6))
+                .stroke(stroke(1.0, t.border_subtle)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(
+                    RichText::new("Menutup jendela (X) menyembunyikan Gemacast ke system tray.")
+                        .size(11.5)
+                        .color(t.subtle),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let count = state.connected_devices.len();
+                    ui.label(
+                        RichText::new(format!("Terhubung: {count} HP"))
+                            .size(11.5)
+                            .strong()
+                            .color(if count > 0 { t.ink } else { t.muted }),
+                    );
+                    let dot_color = if count > 0 { t.emerald } else { t.subtle };
+                    draw_status_dot(ui, dot_color, count > 0);
+                });
+            });
+        });
+}
+
+fn render_left_sidebar(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    t: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
+    egui::SidePanel::left("nav_sidebar")
+        .resizable(false)
+        .exact_width(196.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(t.sidebar_bg)
+                .inner_margin(Margin::symmetric(12, 16))
+                .stroke(stroke(1.0, t.border_subtle)),
+        )
+        .show(ctx, |ui| {
+            // ── Top: Brand & Host Identity ──────────────────────────────────
+            ui.horizontal(|ui| {
+                if let Some(tex) = &state.logo_texture {
+                    ui.image((tex.id(), Vec2::splat(28.0)));
+                    ui.add_space(4.0);
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Gemacast PC")
+                                .size(15.0)
+                                .strong()
+                                .color(t.ink),
+                        );
+                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "v{} · {}",
+                            env!("CARGO_PKG_VERSION"),
+                            state.snapshot.streamer_name
+                        ))
+                        .size(11.0)
+                        .color(t.muted),
+                    );
+                });
+            });
+
+            ui.add_space(16.0);
+            subtle_divider(ui, t);
+            ui.add_space(12.0);
+
+            // ── Middle: Vertical Navigation ─────────────────────────────────
+            ui.label(
+                RichText::new("NAVIGASI")
+                    .size(10.5)
+                    .strong()
+                    .color(t.subtle),
+            );
+            ui.add_space(6.0);
+
+            let nav_items = [
+                (
+                    ControlTab::DevicesAndAudio,
+                    "Perangkat & Audio",
+                    Some(state.connected_devices.len()),
+                ),
+                (ControlTab::NetworkAndPorts, "Jaringan & Port", None),
+                (ControlTab::Settings, "Pengaturan", None),
+            ];
+
+            for (tab, label, badge_count) in nav_items {
+                let active = state.active_tab == tab;
+                if sidebar_nav_item(ui, label, badge_count, active, t).clicked() {
+                    state.active_tab = tab;
+                }
+                ui.add_space(3.0);
+            }
+
+            // ── Bottom: Utilities & Quit ────────────────────────────────────
+            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                // Destructive secondary quit button isolated at the very bottom
+                if destructive_sidebar_button(ui, "Keluar Aplikasi", t).clicked() {
+                    actions.push(UiAction::QuitApp);
+                }
+
+                ui.add_space(8.0);
+                subtle_divider(ui, t);
+                ui.add_space(8.0);
+
+                if sidebar_utility_button(ui, "Ke Tray", t).clicked() {
+                    actions.push(UiAction::HideToTray);
+                }
+                ui.add_space(4.0);
+
+                let theme_label = if state.dark_mode {
+                    "Mode Terang"
+                } else {
+                    "Mode Gelap"
+                };
+                if sidebar_utility_button(ui, theme_label, t).clicked() {
+                    actions.push(UiAction::ToggleTheme);
+                }
+                ui.add_space(4.0);
+
+                if sidebar_utility_button(ui, "Segarkan", t).clicked() {
+                    actions.push(UiAction::RefreshDiagnostics);
+                }
+            });
+        });
+}
+
+fn sidebar_nav_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    badge_count: Option<usize>,
+    active: bool,
+    t: &Theme,
+) -> egui::Response {
+    let desired = Vec2::new(ui.available_width(), 36.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let bg = if active {
+            t.accent_soft
+        } else if response.hovered() {
+            t.control_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+
+        let painter = ui.painter();
+        if bg != Color32::TRANSPARENT {
+            painter.rect_filled(rect, CornerRadius::same(8), bg);
+        }
+
+        // Crisp vertical accent pill on the left edge for the active tab
+        if active {
+            let pill = egui::Rect::from_min_max(
+                pos2(rect.left() + 3.0, rect.top() + 8.0),
+                pos2(rect.left() + 6.0, rect.bottom() - 8.0),
+            );
+            painter.rect_filled(pill, CornerRadius::same(2), t.accent);
+        }
+
+        let text_color = if active || response.hovered() {
+            t.ink
+        } else {
+            t.muted
+        };
+        let font = egui::FontId::proportional(13.0);
+        painter.text(
+            pos2(rect.left() + 14.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            text_color,
+        );
+
+        if let Some(count) = badge_count {
+            let badge_text = count.to_string();
+            let badge_color = if count > 0 { t.emerald } else { t.subtle };
+            let badge_bg = if count > 0 {
+                t.emerald_soft
+            } else {
+                t.control_bg
+            };
+            let badge_rect = egui::Rect::from_center_size(
+                pos2(rect.right() - 18.0, rect.center().y),
+                Vec2::new(22.0, 18.0),
+            );
+            painter.rect_filled(badge_rect, CornerRadius::same(9), badge_bg);
+            painter.text(
+                badge_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                badge_text,
+                egui::FontId::proportional(11.0),
+                badge_color,
+            );
+        }
     }
+
+    response
+}
+
+fn sidebar_utility_button(ui: &mut egui::Ui, text: &str, t: &Theme) -> egui::Response {
+    ui.add_sized(
+        Vec2::new(ui.available_width(), 30.0),
+        egui::Button::new(RichText::new(text).size(12.5).color(t.muted))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .fill(t.control_bg)
+            .stroke(stroke(1.0, Color32::TRANSPARENT))
+            .corner_radius(CornerRadius::same(8)),
+    )
+}
+
+fn destructive_sidebar_button(ui: &mut egui::Ui, text: &str, t: &Theme) -> egui::Response {
+    ui.add_sized(
+        Vec2::new(ui.available_width(), 32.0),
+        egui::Button::new(RichText::new(text).size(12.5).strong().color(t.danger))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .fill(t.danger_soft)
+            .stroke(stroke(1.0, Color32::TRANSPARENT))
+            .corner_radius(CornerRadius::same(8)),
+    )
+}
+
+fn render_feedback_banner(
+    ui: &mut egui::Ui,
+    msg: &str,
+    is_error: bool,
+    t: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
+    let (bg, fg) = if is_error {
+        (t.danger_soft, t.danger)
+    } else {
+        (t.emerald_soft, t.emerald)
+    };
+    egui::Frame::NONE
+        .fill(bg)
+        .stroke(stroke(1.0, t.border_subtle))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                draw_status_dot(ui, fg, false);
+                ui.label(RichText::new(msg).color(t.ink).size(12.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Tutup").size(11.5).color(t.muted))
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(stroke(0.0, Color32::TRANSPARENT)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::DismissBanner);
+                    }
+                });
+            });
+        });
+}
+
+fn render_hero_card(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    state: &mut UiState,
+    t: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+
+        // ── Row 1: Glowing Status Header + Primary Action Button ────────────
+        ui.horizontal(|ui| {
+            if state.is_broadcasting {
+                draw_status_dot(ui, t.emerald, true);
+                ui.label(
+                    RichText::new("Siaran Aktif")
+                        .size(12.5)
+                        .strong()
+                        .color(t.emerald),
+                );
+            } else {
+                draw_status_dot(ui, t.danger, false);
+                ui.label(
+                    RichText::new("Siaran Berhenti")
+                        .size(12.5)
+                        .strong()
+                        .color(t.danger),
+                );
+            }
+
+            if let Some(ref switched_name) =
+                state.snapshot.output_routing_status.switched_to_device_name
+            {
+                ui.label(RichText::new("·").color(t.subtle));
+                draw_status_dot(ui, t.emerald, false);
+                ui.label(
+                    RichText::new(format!("Output -> {switched_name}"))
+                        .size(12.0)
+                        .color(t.emerald),
+                );
+            } else if state.snapshot.output_routing_status.muted_by_app {
+                ui.label(RichText::new("·").color(t.subtle));
+                draw_status_dot(ui, t.info, false);
+                ui.label(RichText::new("Speaker PC Di-mute").size(12.0).color(t.info));
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let toggle_label = if state.is_broadcasting {
+                    "Hentikan Siaran"
+                } else {
+                    "Mulai Siaran"
+                };
+                if primary_accent_button(ui, toggle_label, t).clicked() {
+                    actions.push(UiAction::ToggleBroadcast);
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+
+        // ── Row 2: Title + Clean Inline Metadata ────────────────────────────
+        let headline = if state.is_broadcasting {
+            "Siap menerima koneksi Android (Wi-Fi, USB, ADB)"
+        } else {
+            "Siaran dihentikan, perangkat tidak dapat terhubung"
+        };
+        ui.label(RichText::new(headline).size(16.0).strong().color(t.ink));
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let vol_text = state
+                .snapshot
+                .pc_output_volume
+                .map(|v| format!("{}%", (v * 100.0).round() as i32))
+                .unwrap_or_else(|| "Tidak terbaca".to_string());
+            ui.label(RichText::new("Volume PC:").size(12.0).color(t.muted));
+            ui.label(RichText::new(vol_text).size(12.0).strong().color(t.ink));
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("·").size(12.0).color(t.subtle));
+            ui.add_space(6.0);
+
+            let fp = &state.snapshot.pc_certificate_fingerprint;
+            let short_fp = if fp.is_empty() {
+                "Menyiapkan...".to_string()
+            } else {
+                format!("{}...", &fp[..fp.len().min(12)])
+            };
+            ui.label(RichText::new("Fingerprint:").size(12.0).color(t.muted));
+            ui.label(RichText::new(short_fp).monospace().size(12.0).color(t.ink));
+
+            if !fp.is_empty()
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("Salin").size(11.5).color(t.ink))
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .min_size(Vec2::new(0.0, 22.0))
+                            .fill(t.control_bg)
+                            .stroke(stroke(1.0, Color32::TRANSPARENT))
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .clicked()
+            {
+                ctx.copy_text(fp.clone());
+                state.set_banner("Fingerprint sertifikat PC disalin.", false);
+            }
+        });
+
+        // ── Row 3: Full-Width Aligned Audio Output Controls ─────────────────
+        ui.add_space(12.0);
+        subtle_divider(ui, t);
+        ui.add_space(10.0);
+        render_output_routing_controls(ui, state, t, actions, "hero_out");
+    });
 }
 
 fn render_output_routing_controls(
     ui: &mut egui::Ui,
     state: &mut UiState,
-    p: &Palette,
+    t: &Theme,
     actions: &mut Vec<UiAction>,
     id_prefix: &str,
 ) {
@@ -574,14 +774,13 @@ fn render_output_routing_controls(
 
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            RichText::new("Output PC saat streaming:")
-                .size(12.0)
-                .strong()
-                .color(p.muted),
+            RichText::new("Output PC saat streaming")
+                .size(12.5)
+                .color(t.muted),
         );
         egui::ComboBox::from_id_salt(format!("{id_prefix}_mode"))
             .selected_text(output_mode_label(state.pc_output_mode))
-            .width(220.0)
+            .width(228.0)
             .show_ui(ui, |ui| {
                 for candidate in [
                     PcOutputMode::Normal,
@@ -603,14 +802,22 @@ fn render_output_routing_controls(
             });
 
         if virtual_dev.is_some() {
-            status_chip(ui, "Output Virtual Siap", p.ok_bg, p.ok_fg, p.ok_border);
+            ui.add_space(4.0);
+            draw_status_dot(ui, t.emerald, false);
+            ui.label(
+                RichText::new("Output Virtual Siap")
+                    .size(12.0)
+                    .strong()
+                    .color(t.emerald),
+            );
         } else if cfg!(target_os = "windows") {
+            ui.add_space(4.0);
             let btn_label = if state.installing_vbcable {
                 "Memasang VB-CABLE..."
             } else {
                 "Pasang Output Virtual (VB-CABLE)"
             };
-            if secondary_button_enabled(ui, !state.installing_vbcable, btn_label, p).clicked() {
+            if secondary_button_enabled(ui, !state.installing_vbcable, btn_label, t).clicked() {
                 actions.push(UiAction::InstallVbCable);
             }
         }
@@ -629,7 +836,7 @@ fn render_output_routing_controls(
     }
 
     if next_mode == PcOutputMode::SwitchOutputDevice {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let selected_name = next_target
             .as_deref()
             .and_then(|id| devices.iter().find(|d| d.id == id))
@@ -637,10 +844,10 @@ fn render_output_routing_controls(
             .unwrap_or_else(|| "Pilih perangkat output target...".to_string());
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Output target:").size(12.0).color(p.muted));
+            ui.label(RichText::new("Output target").size(12.5).color(t.muted));
             egui::ComboBox::from_id_salt(format!("{id_prefix}_target"))
                 .selected_text(selected_name)
-                .width(270.0)
+                .width(290.0)
                 .show_ui(ui, |ui| {
                     for dev in &devices {
                         let label = if dev.is_default {
@@ -656,7 +863,7 @@ fn render_output_routing_controls(
                     }
                 });
 
-            if virtual_dev.is_none() && secondary_button(ui, "Situs VB-CABLE", p).clicked() {
+            if virtual_dev.is_none() && secondary_button(ui, "Situs VB-CABLE", t).clicked() {
                 actions.push(UiAction::OpenVbCableDownload);
             }
         });
@@ -670,186 +877,6 @@ fn render_output_routing_controls(
             target_device_id: next_target,
         });
     }
-}
-
-fn render_hero_card(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    state: &mut UiState,
-    p: &Palette,
-    actions: &mut Vec<UiAction>,
-) {
-    egui::Frame::NONE
-        .fill(p.surface)
-        .stroke(stroke(2.0, p.border_strong))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.columns(2, |cols| {
-                // Left side: status & telemetry
-                cols[0].vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Status Layanan PC")
-                                .size(12.0)
-                                .strong()
-                                .color(p.muted),
-                        );
-                        if state.is_broadcasting {
-                            status_chip(ui, "Siaran Aktif", p.ok_bg, p.ok_fg, p.ok_border);
-                        } else {
-                            status_chip(ui, "Siaran Berhenti", p.err_bg, p.err_fg, p.err_border);
-                        }
-                    });
-
-                    ui.add_space(6.0);
-                    let headline = if state.is_broadcasting {
-                        "Siap menerima koneksi Android (Wi-Fi, USB, ADB)"
-                    } else {
-                        "Broadcast dihentikan, perangkat tidak dapat terhubung"
-                    };
-                    ui.label(RichText::new(headline).size(16.0).strong().color(p.ink));
-
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let vol_text = state
-                            .snapshot
-                            .pc_output_volume
-                            .map(|v| format!("{}%", (v * 100.0).round() as i32))
-                            .unwrap_or_else(|| "Tidak terbaca".to_string());
-                        meta_pill(ui, "Volume PC", &vol_text, p);
-
-                        if let Some(ref switched_name) =
-                            state.snapshot.output_routing_status.switched_to_device_name
-                        {
-                            status_chip(
-                                ui,
-                                &format!("Output -> {switched_name}"),
-                                p.ok_bg,
-                                p.ok_fg,
-                                p.ok_border,
-                            );
-                        } else if state.snapshot.output_routing_status.muted_by_app {
-                            status_chip(
-                                ui,
-                                "Speaker PC Di-mute",
-                                p.info_bg,
-                                p.info_fg,
-                                p.info_border,
-                            );
-                        }
-
-                        let fp = &state.snapshot.pc_certificate_fingerprint;
-                        let short_fp = if fp.is_empty() {
-                            "Menyiapkan...".to_string()
-                        } else {
-                            format!("{}...", &fp[..fp.len().min(12)])
-                        };
-                        meta_pill(ui, "Fingerprint", &short_fp, p);
-
-                        if !fp.is_empty()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Salin").size(11.5).color(p.ink),
-                                    )
-                                    .fill(p.bg)
-                                    .stroke(stroke(1.0, p.border_strong)),
-                                )
-                                .clicked()
-                        {
-                            ctx.copy_text(fp.clone());
-                            state.set_banner("Fingerprint sertifikat PC disalin.", false);
-                        }
-                    });
-                });
-
-                // Right side: main broadcast & quit actions
-                cols[1].with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    let toggle_label = if state.is_broadcasting {
-                        "Hentikan Siaran (Stop Stream)"
-                    } else {
-                        "Mulai Siaran (Start Stream)"
-                    };
-                    let toggle_btn =
-                        egui::Button::new(RichText::new(toggle_label).size(13.5).strong().color(
-                            if state.is_broadcasting {
-                                p.primary_ink
-                            } else {
-                                p.accent_ink
-                            },
-                        ))
-                        .min_size(Vec2::new(235.0, 38.0))
-                        .fill(if state.is_broadcasting {
-                            p.primary
-                        } else {
-                            p.accent
-                        })
-                        .stroke(stroke(1.5, p.border_strong))
-                        .corner_radius(CornerRadius::same(6));
-
-                    if ui.add(toggle_btn).clicked() {
-                        actions.push(UiAction::ToggleBroadcast);
-                    }
-
-                    ui.add_space(6.0);
-
-                    let quit_btn = egui::Button::new(
-                        RichText::new("Keluar Aplikasi (Quit)")
-                            .size(12.5)
-                            .strong()
-                            .color(p.err_fg),
-                    )
-                    .min_size(Vec2::new(235.0, 32.0))
-                    .fill(p.err_bg)
-                    .stroke(stroke(1.2, p.err_border))
-                    .corner_radius(CornerRadius::same(6));
-
-                    if ui.add(quit_btn).clicked() {
-                        actions.push(UiAction::QuitApp);
-                    }
-                });
-            });
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-            render_output_routing_controls(ui, state, p, actions, "hero_out");
-        });
-}
-
-fn render_tab_bar(ui: &mut egui::Ui, state: &mut UiState, p: &Palette) {
-    ui.horizontal(|ui| {
-        let tabs = [
-            (
-                ControlTab::DevicesAndAudio,
-                format!("Perangkat & Audio ({})", state.connected_devices.len()),
-            ),
-            (ControlTab::NetworkAndPorts, "Jaringan & Port".to_string()),
-            (ControlTab::Settings, "Pengaturan".to_string()),
-        ];
-
-        for (tab, label) in tabs {
-            let active = state.active_tab == tab;
-            let btn =
-                egui::Button::new(RichText::new(label).size(13.0).strong().color(if active {
-                    p.accent_ink
-                } else {
-                    p.ink
-                }))
-                .min_size(Vec2::new(0.0, 34.0))
-                .fill(if active { p.accent } else { p.surface })
-                .stroke(stroke(
-                    if active { 1.5 } else { 1.0 },
-                    if active { p.border_strong } else { p.border },
-                ))
-                .corner_radius(CornerRadius::same(6));
-
-            if ui.add(btn).clicked() {
-                state.active_tab = tab;
-            }
-        }
-    });
 }
 
 fn visible_audio_processes(
@@ -871,35 +898,38 @@ fn visible_audio_processes(
 fn render_devices_and_audio_tab(
     ui: &mut egui::Ui,
     state: &mut UiState,
-    p: &Palette,
+    t: &Theme,
     actions: &mut Vec<UiAction>,
 ) {
     let visible_processes =
         visible_audio_processes(&state.snapshot.processes, state.show_all_processes);
 
     // ── Section 1: Connected Phones ─────────────────────────────────────────
-    section_card(ui, p, |ui| {
+    section_card(ui, t, |ui| {
         ui.label(
             RichText::new("HP Terhubung (Live)")
-                .size(14.5)
+                .size(15.0)
                 .strong()
-                .color(p.ink),
+                .color(t.ink),
         );
         ui.label(
             RichText::new(
-                "Ubah sumber audio (Desktop atau aplikasi tertentu), atur bitrate, atau putuskan koneksi langsung dari PC.",
+                "Ubah sumber audio, bitrate, buffer, gain, atau putuskan koneksi langsung dari PC (sinkron real time).",
             )
             .size(12.0)
-            .color(p.muted),
+            .color(t.muted),
         );
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         if state.connected_devices.is_empty() {
-            empty_box(
-                ui,
-                p,
-                "Belum ada HP yang terhubung. Buka aplikasi Gemacast di Android (lewat Wi-Fi, USB Tethering, atau USB ADB) lalu pilih PC ini.",
-            );
+            let ips: Vec<String> = state
+                .snapshot
+                .network_interfaces
+                .iter()
+                .map(|i| i.address.clone())
+                .collect();
+            let qr_payload = build_qr_connect_payload(&state.snapshot.streamer_name, &ips);
+            render_connected_empty_state(ui, t, qr_payload.as_deref(), &mut state.qr_cache);
         } else {
             let processes = visible_processes.clone();
             let device_keys: Vec<String> = state.connected_devices.keys().cloned().collect();
@@ -909,53 +939,57 @@ fn render_devices_and_audio_tab(
                     continue;
                 };
                 egui::Frame::NONE
-                    .fill(p.inset)
-                    .stroke(stroke(1.0, p.border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(10))
+                    .fill(t.sidebar_bg)
+                    .stroke(stroke(1.0, t.border_control))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&dev.name).size(14.0).strong().color(p.ink));
-                            status_chip(
-                                ui,
-                                dev.transport_label(),
-                                p.info_bg,
-                                p.info_fg,
-                                p.info_border,
-                            );
+                            draw_status_dot(ui, t.emerald, true);
+                            ui.label(RichText::new(&dev.name).size(14.0).strong().color(t.ink));
+                            subtle_pill(ui, dev.transport_label(), t.info_soft, t.info);
                             ui.label(
                                 RichText::new(dev.addr.ip().to_string())
                                     .monospace()
-                                    .size(12.0)
-                                    .color(p.muted),
+                                    .size(11.5)
+                                    .color(t.muted),
                             );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let kick = egui::Button::new(
-                                        RichText::new("Putuskan")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(p.err_fg),
-                                    )
-                                    .fill(p.err_bg)
-                                    .stroke(stroke(1.0, p.err_border));
-                                    if ui.add(kick).clicked() {
-                                        actions.push(UiAction::KickDevice(dev.device_id.clone()));
-                                    }
-                                },
-                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let kick = egui::Button::new(
+                                    RichText::new("Putuskan")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(t.danger),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .min_size(Vec2::new(0.0, 28.0))
+                                .fill(t.danger_soft)
+                                .stroke(stroke(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        t.danger.r(),
+                                        t.danger.g(),
+                                        t.danger.b(),
+                                        95,
+                                    ),
+                                ))
+                                .corner_radius(CornerRadius::same(7));
+                                if ui.add(kick).clicked() {
+                                    actions.push(UiAction::KickDevice(dev.device_id.clone()));
+                                }
+                            });
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Sumber Audio:").size(12.0).color(p.muted));
+                            ui.label(RichText::new("Sumber Audio").size(12.0).color(t.muted));
                             let current_source_label = source_label(&dev.selected_source);
                             let mut next_source: Option<AudioSource> = None;
 
                             egui::ComboBox::from_id_salt(format!("src_{}", dev.device_id.0))
                                 .selected_text(current_source_label)
-                                .width(260.0)
+                                .width(240.0)
                                 .show_ui(ui, |ui| {
                                     let is_desktop =
                                         matches!(dev.selected_source, AudioSource::Desktop);
@@ -976,14 +1010,15 @@ fn render_devices_and_audio_tab(
                                         };
                                         let selected = dev.selected_source == candidate;
                                         let tag = if proc_info.has_audio_session {
-                                            format!(
-                                                "{} (PID {}, Audio)",
-                                                proc_info.name, proc_info.pid
-                                            )
+                                            format!("{} (Audio)", proc_info.name)
                                         } else {
-                                            format!("{} (PID {})", proc_info.name, proc_info.pid)
+                                            proc_info.name.clone()
                                         };
-                                        if ui.selectable_label(selected, tag).clicked() && !selected
+                                        if ui
+                                            .selectable_label(selected, tag)
+                                            .on_hover_text(format!("PID {}", proc_info.pid))
+                                            .clicked()
+                                            && !selected
                                         {
                                             next_source = Some(candidate);
                                         }
@@ -999,7 +1034,7 @@ fn render_devices_and_audio_tab(
                             }
 
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Bitrate:").size(12.0).color(p.muted));
+                            ui.label(RichText::new("Bitrate").size(12.0).color(t.muted));
                             let mut next_bitrate: Option<Option<i32>> = None;
 
                             egui::ComboBox::from_id_salt(format!("br_{}", dev.device_id.0))
@@ -1025,9 +1060,9 @@ fn render_devices_and_audio_tab(
                             }
                         });
 
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Buffer Preset:").size(12.0).color(p.muted));
+                            ui.label(RichText::new("Buffer Preset").size(12.0).color(t.muted));
                             let mut next_preset: Option<String> = None;
                             egui::ComboBox::from_id_salt(format!("buf_{}", dev.device_id.0))
                                 .selected_text(buffer_preset_label(&dev.buffer_preset))
@@ -1054,7 +1089,7 @@ fn render_devices_and_audio_tab(
                             }
 
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Gain:").size(12.0).color(p.muted));
+                            ui.label(RichText::new("Gain").size(12.0).color(t.muted));
                             let gain_resp = ui.add(
                                 egui::Slider::new(&mut dev.gain_db, -24.0..=12.0)
                                     .step_by(0.5)
@@ -1079,14 +1114,14 @@ fn render_devices_and_audio_tab(
                             }
                         });
 
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .checkbox(
                                     &mut dev.match_pc_volume,
                                     RichText::new("Match Volume With PC")
                                         .size(12.0)
-                                        .color(p.ink),
+                                        .color(t.ink),
                                 )
                                 .changed()
                             {
@@ -1099,16 +1134,28 @@ fn render_devices_and_audio_tab(
                                 });
                             }
 
-                            ui.add_space(12.0);
-                            if ui
-                                .checkbox(
-                                    &mut dev.exclusive_mode,
-                                    RichText::new("Exclusive Mode (Android)")
-                                        .size(12.0)
-                                        .color(p.ink),
+                            ui.add_space(14.0);
+                            let exclusive_locked = dev.exclusive_supported == Some(false);
+                            if exclusive_locked {
+                                dev.exclusive_mode = false;
+                            }
+                            let mut exclusive_checked = !exclusive_locked && dev.exclusive_mode;
+                            let exclusive_label = RichText::new("Exclusive Mode (Android)")
+                                .size(12.0)
+                                .color(if exclusive_locked { t.subtle } else { t.ink });
+                            let exclusive_resp = ui
+                                .add_enabled(
+                                    !exclusive_locked,
+                                    egui::Checkbox::new(&mut exclusive_checked, exclusive_label),
                                 )
-                                .changed()
-                            {
+                                .on_disabled_hover_text(
+                                    "HP ini tidak mendukung Exclusive Mode (AAudio Exclusive tidak tersedia pada perangkat ini).",
+                                )
+                                .on_hover_text(
+                                    "Gunakan mode audio eksklusif latensi rendah pada perangkat Android yang mendukung.",
+                                );
+                            if !exclusive_locked && exclusive_resp.changed() {
+                                dev.exclusive_mode = exclusive_checked;
                                 actions.push(UiAction::SyncPhoneSettings {
                                     device_id: dev.device_id.clone(),
                                     settings: SyncedPhoneSettings {
@@ -1119,160 +1166,488 @@ fn render_devices_and_audio_tab(
                             }
                         });
                     });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
         }
     });
 
-    ui.add_space(10.0);
+    ui.add_space(14.0);
 
     // ── Section 2: Capturable PC Audio Processes (Volume Mixer aligned) ─────
-    section_card(ui, p, |ui| {
+    section_card(ui, t, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("Aplikasi Audio di Volume Mixer")
-                        .size(14.5)
+                        .size(15.0)
                         .strong()
-                        .color(p.ink),
+                        .color(t.ink),
                 );
                 let subtitle = if state.show_all_processes {
-                    "Menampilkan semua proses PC (termasuk yang belum membuka sesi audio)."
+                    "Menampilkan semua proses PC (arahkan kursor ke item untuk melihat PID)."
                 } else {
                     "Selaras dengan Windows Volume Mixer: hanya aplikasi dengan sesi audio aktif."
                 };
-                ui.label(RichText::new(subtitle).size(12.0).color(p.muted));
+                ui.label(RichText::new(subtitle).size(12.0).color(t.muted));
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary_button(ui, "Segarkan Daftar", p).clicked() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, "Segarkan Daftar", t).clicked() {
                     actions.push(UiAction::RefreshDiagnostics);
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.checkbox(
                     &mut state.show_all_processes,
-                    RichText::new("Semua proses").size(12.0).color(p.muted),
+                    RichText::new("Semua proses").size(12.0).color(t.muted),
                 );
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         if visible_processes.is_empty() {
             empty_box(
                 ui,
-                p,
+                t,
                 "Belum ada aplikasi dengan sesi audio aktif di Volume Mixer. Putar audio di aplikasi (misal Chrome, Spotify, atau game) agar muncul di sini.",
             );
         } else {
             for proc_info in &visible_processes {
-                egui::Frame::NONE
-                    .fill(p.inset)
-                    .stroke(stroke(1.0, p.border))
-                    .corner_radius(CornerRadius::same(5))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&proc_info.name)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(p.ink),
-                            );
-                            ui.label(
-                                RichText::new(format!("PID {}", proc_info.pid))
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(p.muted),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if proc_info.has_audio_session {
-                                        status_chip(
-                                            ui,
-                                            "Sesi Audio",
-                                            p.ok_bg,
-                                            p.ok_fg,
-                                            p.ok_border,
-                                        );
-                                    } else {
-                                        status_chip(
-                                            ui,
-                                            "Tanpa Audio",
-                                            p.info_bg,
-                                            p.info_fg,
-                                            p.info_border,
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                    });
-                ui.add_space(4.0);
+                render_mixer_process_row(
+                    ui,
+                    &proc_info.name,
+                    proc_info.pid,
+                    proc_info.has_audio_session,
+                    t,
+                );
+                ui.add_space(6.0);
             }
         }
     });
 }
 
-fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiState, p: &Palette) {
-    section_card(ui, p, |ui| {
+fn percent_encode_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Build the `gemacast://connect` QR payload encoding prioritized PC IPv4 addresses and host name.
+pub fn build_qr_connect_payload(streamer_name: &str, ips: &[String]) -> Option<String> {
+    let mut unique_ips: Vec<&str> = Vec::new();
+    for ip in ips {
+        let trimmed = ip.trim();
+        if !trimmed.is_empty() && !unique_ips.contains(&trimmed) {
+            unique_ips.push(trimmed);
+            if unique_ips.len() >= 6 {
+                break;
+            }
+        }
+    }
+    if unique_ips.is_empty() {
+        return None;
+    }
+
+    let ips_param = unique_ips.join(",");
+    let name_trimmed = streamer_name.trim();
+    if name_trimmed.is_empty() {
+        Some(format!("gemacast://connect?ips={ips_param}"))
+    } else {
+        let encoded_name = percent_encode_query_value(name_trimmed);
+        Some(format!(
+            "gemacast://connect?ips={ips_param}&name={encoded_name}"
+        ))
+    }
+}
+
+fn ensure_qr_cache<'a>(
+    cache: &'a mut Option<CachedQrCode>,
+    payload: &str,
+) -> Option<&'a CachedQrCode> {
+    let needs_rebuild = cache.as_ref().is_none_or(|entry| entry.payload != payload);
+    if needs_rebuild {
+        let code =
+            qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::M)
+                .ok()?;
+        let width = code.width();
+        let modules = code
+            .to_colors()
+            .into_iter()
+            .map(|c| matches!(c, qrcode::Color::Dark))
+            .collect();
+        *cache = Some(CachedQrCode {
+            payload: payload.to_string(),
+            width,
+            modules,
+        });
+    }
+    cache.as_ref()
+}
+
+fn render_qr_code_widget(
+    ui: &mut egui::Ui,
+    cache: &mut Option<CachedQrCode>,
+    payload: &str,
+    box_size: f32,
+) {
+    let Some(qr) = ensure_qr_cache(cache, payload) else {
+        return;
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(box_size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        // High-contrast white quiet zone for instant camera recognition even in dark mode.
+        painter.rect_filled(rect, CornerRadius::same(10), Color32::WHITE);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            stroke(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 42)),
+            egui::StrokeKind::Inside,
+        );
+
+        let quiet_zone = 12.0_f32;
+        let inner_size = (box_size - quiet_zone * 2.0).max(16.0);
+        let module_px = inner_size / (qr.width as f32);
+        let origin_x = rect.left() + quiet_zone;
+        let origin_y = rect.top() + quiet_zone;
+        let dark = Color32::from_rgb(0x11, 0x12, 0x15);
+
+        for row in 0..qr.width {
+            for col in 0..qr.width {
+                if qr.modules[row * qr.width + col] {
+                    let x0 = origin_x + (col as f32) * module_px;
+                    let y0 = origin_y + (row as f32) * module_px;
+                    let x1 = origin_x + ((col + 1) as f32) * module_px;
+                    let y1 = origin_y + ((row + 1) as f32) * module_px;
+                    // Expand slightly (0.25px) to avoid hairline subpixel seams between adjacent dark modules.
+                    let cell = egui::Rect::from_min_max(pos2(x0, y0), pos2(x1 + 0.25, y1 + 0.25));
+                    painter.rect_filled(cell, 0.0, dark);
+                }
+            }
+        }
+    }
+    response.on_hover_text(format!("Scan dari Gemacast Android\n{payload}"));
+}
+
+fn render_connected_empty_state(
+    ui: &mut egui::Ui,
+    t: &Theme,
+    qr_payload: Option<&str>,
+    qr_cache: &mut Option<CachedQrCode>,
+) {
+    egui::Frame::NONE
+        .fill(t.sidebar_bg)
+        .stroke(stroke(1.0, t.border_control))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(20, 18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(payload) = qr_payload {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        render_qr_code_widget(ui, qr_cache, payload, 134.0);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Scan QR di Android")
+                                .size(11.5)
+                                .strong()
+                                .color(t.muted),
+                        );
+                    });
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        draw_pc_to_phone_illustration(ui, t);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Belum ada HP yang terhubung")
+                                .size(14.0)
+                                .strong()
+                                .color(t.ink),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(
+                                "Buka aplikasi Gemacast di Android, ketuk Scan QR untuk langsung terhubung, atau pilih PC ini dari daftar otomatis.",
+                            )
+                            .size(12.0)
+                            .color(t.muted),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            subtle_pill(ui, "1. Scan QR / Wi-Fi LAN", t.card_bg, t.muted);
+                            subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
+                            subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
+                        });
+                    });
+                });
+            } else {
+                ui.vertical_centered(|ui| {
+                    draw_pc_to_phone_illustration(ui, t);
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("Belum ada HP yang terhubung")
+                            .size(14.0)
+                            .strong()
+                            .color(t.ink),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(
+                            "Buka aplikasi Gemacast di Android lalu pilih PC ini untuk mulai mengalirkan audio.",
+                        )
+                        .size(12.0)
+                        .color(t.muted),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let total_w = 270.0;
+                        let pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
+                        ui.add_space(pad);
+                        subtle_pill(ui, "1. Wi-Fi LAN", t.card_bg, t.muted);
+                        subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
+                        subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
+                    });
+                });
+            }
+        });
+}
+
+/// Draw a crisp vector PC monitor -> audio waves -> Smartphone illustration via `ui.painter()`.
+fn draw_pc_to_phone_illustration(ui: &mut egui::Ui, t: &Theme) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(152.0, 52.0), Sense::hover());
+    let p = ui.painter();
+    let cy = rect.center().y;
+
+    // Monitor (left)
+    let mon_screen =
+        egui::Rect::from_min_size(pos2(rect.left() + 6.0, cy - 18.0), Vec2::new(42.0, 27.0));
+    p.rect_stroke(
+        mon_screen,
+        CornerRadius::same(4),
+        stroke(1.6, t.muted),
+        egui::StrokeKind::Middle,
+    );
+    // Monitor stand
+    p.line_segment(
+        [
+            pos2(mon_screen.center().x, mon_screen.bottom()),
+            pos2(mon_screen.center().x, mon_screen.bottom() + 6.0),
+        ],
+        stroke(1.6, t.muted),
+    );
+    p.line_segment(
+        [
+            pos2(mon_screen.center().x - 10.0, mon_screen.bottom() + 6.0),
+            pos2(mon_screen.center().x + 10.0, mon_screen.bottom() + 6.0),
+        ],
+        stroke(1.6, t.muted),
+    );
+
+    // Waveform / signal dots in center
+    let wave_x0 = mon_screen.right() + 12.0;
+    let bar_heights = [5.0, 12.0, 18.0, 11.0, 6.0];
+    for (idx, h) in bar_heights.iter().enumerate() {
+        let x = wave_x0 + idx as f32 * 8.0;
+        let color = if idx == 2 { t.accent } else { t.subtle };
+        p.line_segment(
+            [pos2(x, cy - h * 0.5), pos2(x, cy + h * 0.5)],
+            stroke(2.2, color),
+        );
+    }
+
+    // Smartphone (right)
+    let phone =
+        egui::Rect::from_min_size(pos2(rect.right() - 32.0, cy - 19.0), Vec2::new(24.0, 38.0));
+    p.rect_stroke(
+        phone,
+        CornerRadius::same(5),
+        stroke(1.6, t.accent),
+        egui::StrokeKind::Middle,
+    );
+    // Top speaker notch & bottom home indicator
+    p.line_segment(
+        [
+            pos2(phone.center().x - 4.0, phone.top() + 4.0),
+            pos2(phone.center().x + 4.0, phone.top() + 4.0),
+        ],
+        stroke(1.3, t.subtle),
+    );
+    p.line_segment(
+        [
+            pos2(phone.center().x - 4.5, phone.bottom() - 4.0),
+            pos2(phone.center().x + 4.5, phone.bottom() - 4.0),
+        ],
+        stroke(1.3, t.subtle),
+    );
+}
+
+fn render_mixer_process_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    pid: u32,
+    has_audio_session: bool,
+    t: &Theme,
+) {
+    let desired = Vec2::new(ui.available_width(), 40.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        let bg = if response.hovered() {
+            t.control_hover
+        } else {
+            t.control_bg
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+
+        let inner_rect = rect.shrink2(Vec2::new(14.0, 0.0));
+        let mut child_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+
+        // App icon dot + name (clean, no raw PID clutter)
+        let icon_color = if has_audio_session {
+            t.emerald
+        } else {
+            t.subtle
+        };
+        draw_status_dot(&mut child_ui, icon_color, false);
+        child_ui.add_space(4.0);
+        child_ui.label(RichText::new(name).size(13.0).strong().color(t.ink));
+
+        // Right-aligned modern audio activity indicator
+        child_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if has_audio_session {
+                ui.label(
+                    RichText::new("Audio Aktif")
+                        .size(11.5)
+                        .strong()
+                        .color(t.emerald),
+                );
+                ui.add_space(6.0);
+                draw_audio_bars(ui, t.emerald, true);
+            } else {
+                ui.label(RichText::new("Tanpa Audio").size(11.5).color(t.subtle));
+                ui.add_space(6.0);
+                draw_audio_bars(ui, t.subtle, false);
+            }
+        });
+    }
+
+    response.on_hover_text(format!("{name} · PID {pid}"));
+}
+
+fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiState, t: &Theme) {
+    section_card(ui, t, |ui| {
         ui.label(
-            RichText::new("Alamat Jaringan Lokal PC")
-                .size(14.5)
+            RichText::new("Hubungkan via QR Code & Jaringan Lokal PC")
+                .size(15.0)
                 .strong()
-                .color(p.ink),
+                .color(t.ink),
         );
         ui.label(
             RichText::new(
-                "Gunakan salah satu IP di bawah jika menghubungkan HP Android secara manual lewat Wi-Fi atau USB Tethering.",
+                "Scan QR Code di bawah lewat tombol Scan QR di aplikasi Gemacast Android untuk langsung terhubung, atau salin alamat IP secara manual.",
             )
             .size(12.0)
-            .color(p.muted),
+            .color(t.muted),
         );
-        ui.add_space(8.0);
+        ui.add_space(14.0);
 
         if state.snapshot.network_interfaces.is_empty() {
             empty_box(
                 ui,
-                p,
+                t,
                 "Tidak ada alamat IPv4 non-loopback yang aktif. Sambungkan PC ke Wi-Fi, Ethernet, atau USB Tethering lalu klik Segarkan.",
             );
         } else {
+            let ips: Vec<String> = state
+                .snapshot
+                .network_interfaces
+                .iter()
+                .map(|i| i.address.clone())
+                .collect();
+            let qr_payload = build_qr_connect_payload(&state.snapshot.streamer_name, &ips);
             let mut copied_ip: Option<String> = None;
-            for iface in &state.snapshot.network_interfaces {
-                egui::Frame::NONE
-                    .fill(p.inset)
-                    .stroke(stroke(1.0, p.border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
+
+            ui.horizontal(|ui| {
+                if let Some(payload) = qr_payload.as_deref() {
+                    egui::Frame::NONE
+                        .fill(t.sidebar_bg)
+                        .stroke(stroke(1.0, t.border_control))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                render_qr_code_widget(ui, &mut state.qr_cache, payload, 168.0);
+                                ui.add_space(8.0);
                                 ui.label(
-                                    RichText::new(&iface.address)
-                                        .monospace()
-                                        .size(14.0)
+                                    RichText::new("Scan untuk Hubung Cepat")
+                                        .size(12.0)
                                         .strong()
-                                        .color(p.ink),
+                                        .color(t.ink),
                                 );
                                 ui.label(
-                                    RichText::new(format!("{} ({})", iface.name, iface.kind))
-                                        .size(11.5)
-                                        .color(p.muted),
+                                    RichText::new("Otomatis mencoba IP Wi-Fi / USB PC ini")
+                                        .size(11.0)
+                                        .color(t.muted),
                                 );
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if secondary_button(ui, "Salin IP", p).clicked() {
-                                        copied_ip = Some(iface.address.clone());
-                                    }
-                                },
-                            );
                         });
-                    });
-                ui.add_space(5.0);
-            }
+                    ui.add_space(14.0);
+                }
+
+                ui.vertical(|ui| {
+                    for (idx, iface) in state.snapshot.network_interfaces.iter().enumerate() {
+                        egui::Frame::NONE
+                            .fill(t.sidebar_bg)
+                            .stroke(stroke(1.0, t.border_control))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(&iface.address)
+                                                    .monospace()
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(t.ink),
+                                            );
+                                            if idx == 0 {
+                                                subtle_pill(ui, "Utama", t.emerald_soft, t.emerald);
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · {}",
+                                                iface.name, iface.kind
+                                            ))
+                                            .size(11.5)
+                                            .color(t.muted),
+                                        );
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if secondary_button(ui, "Salin IP", t).clicked() {
+                                            copied_ip = Some(iface.address.clone());
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+
             if let Some(ip) = copied_ip {
                 ctx.copy_text(ip.clone());
                 state.set_banner(format!("Alamat IP {ip} disalin ke clipboard."), false);
@@ -1280,23 +1655,23 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
         }
     });
 
-    ui.add_space(10.0);
+    ui.add_space(14.0);
 
-    section_card(ui, p, |ui| {
+    section_card(ui, t, |ui| {
         ui.label(
             RichText::new("Port Layanan Gemacast")
-                .size(14.5)
+                .size(15.0)
                 .strong()
-                .color(p.ink),
+                .color(t.ink),
         );
         ui.label(
             RichText::new(
                 "Pastikan firewall mengizinkan port LAN di bawah; mode ADB menggunakan port forwarding lokal otomatis.",
             )
             .size(12.0)
-            .color(p.muted),
+            .color(t.muted),
         );
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         let ports = [
             (Ports::CONTROL, "TCP", "Kontrol HTTPS/WSS (LAN & ADB)"),
@@ -1312,30 +1687,35 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
 
         for (port, proto, desc) in ports {
             egui::Frame::NONE
-                .fill(p.inset)
-                .stroke(stroke(1.0, p.border))
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(Margin::symmetric(10, 6))
+                .fill(t.control_bg)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("{port}/{proto}"))
                                 .monospace()
-                                .size(13.0)
+                                .size(12.5)
                                 .strong()
-                                .color(p.ink),
+                                .color(t.ink),
                         );
-                        ui.label(RichText::new(desc).size(12.0).color(p.muted));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(desc).size(12.0).color(t.muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if state.is_broadcasting {
-                                status_chip(ui, "Aktif", p.ok_bg, p.ok_fg, p.ok_border);
+                                ui.label(
+                                    RichText::new("Aktif").size(11.5).strong().color(t.emerald),
+                                );
+                                draw_status_dot(ui, t.emerald, false);
                             } else {
-                                status_chip(ui, "Siaga", p.info_bg, p.info_fg, p.info_border);
+                                ui.label(RichText::new("Siaga").size(11.5).color(t.subtle));
+                                draw_status_dot(ui, t.subtle, false);
                             }
                         });
                     });
                 });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
     });
 }
@@ -1343,26 +1723,26 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
 fn render_settings_tab(
     ui: &mut egui::Ui,
     state: &mut UiState,
-    p: &Palette,
+    t: &Theme,
     actions: &mut Vec<UiAction>,
 ) {
-    // ── Startup & Window Behavior ───────────────────────────────────────────
-    section_card(ui, p, |ui| {
+    // ── Startup, Output Routing, Updates, Config ────────────────────────────
+    section_card(ui, t, |ui| {
         ui.label(
             RichText::new("Preferensi Aplikasi")
-                .size(14.5)
+                .size(15.0)
                 .strong()
-                .color(p.ink),
+                .color(t.ink),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         let mut startup = state.launch_on_startup;
         if ui
             .checkbox(
                 &mut startup,
-                RichText::new("Launch on Startup (jalankan otomatis saat login Windows)")
+                RichText::new("Jalankan otomatis saat login Windows")
                     .size(13.0)
-                    .color(p.ink),
+                    .color(t.ink),
             )
             .changed()
         {
@@ -1375,9 +1755,9 @@ fn render_settings_tab(
         if ui
             .checkbox(
                 &mut minimized,
-                RichText::new("Mulai tersembunyi di system tray (Start Minimized)")
+                RichText::new("Mulai tersembunyi di system tray")
                     .size(13.0)
-                    .color(p.ink),
+                    .color(t.ink),
             )
             .changed()
         {
@@ -1385,84 +1765,84 @@ fn render_settings_tab(
             actions.push(UiAction::SetStartMinimized(minimized));
         }
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(8.0);
-        render_output_routing_controls(ui, state, p, actions, "settings_out");
-        ui.add_space(4.0);
+        ui.add_space(12.0);
+        subtle_divider(ui, t);
+        ui.add_space(10.0);
+        render_output_routing_controls(ui, state, t, actions, "settings_out");
+        ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "Pada mode Pindah ke Output Virtual, Windows otomatis dipindahkan ke perangkat pilihan (misal VB-CABLE) saat HP streaming agar speaker fisik tetap hening meski volume PC diubah, lalu dikembalikan otomatis saat selesai.",
+                "Pada mode Pindah ke Output Virtual, Windows otomatis dialihkan ke perangkat virtual (misal VB-CABLE) saat HP streaming agar speaker fisik tetap hening meski volume PC diubah, lalu dikembalikan otomatis saat selesai.",
             )
             .size(11.5)
-            .color(p.muted),
+            .color(t.muted),
         );
 
+        ui.add_space(12.0);
+        subtle_divider(ui, t);
         ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Pembaruan Aplikasi:")
+                RichText::new("Pembaruan Aplikasi")
                     .size(13.0)
                     .strong()
-                    .color(p.ink),
+                    .color(t.ink),
             );
+            ui.add_space(4.0);
             match &state.update_state {
                 UpdateUiState::Idle => {
                     ui.label(
-                        RichText::new(format!("Versi saat ini v{}", env!("CARGO_PKG_VERSION")))
-                            .size(12.5)
-                            .color(p.muted),
+                        RichText::new(format!("Versi v{}", env!("CARGO_PKG_VERSION")))
+                            .size(12.0)
+                            .color(t.muted),
                     );
                 }
                 UpdateUiState::Checking => {
-                    status_chip(ui, "Memeriksa...", p.info_bg, p.info_fg, p.info_border);
+                    draw_status_dot(ui, t.info, false);
+                    ui.label(RichText::new("Memeriksa...").size(12.0).color(t.info));
                 }
                 UpdateUiState::UpToDate => {
-                    status_chip(ui, "Sudah terbaru", p.ok_bg, p.ok_fg, p.ok_border);
+                    draw_status_dot(ui, t.emerald, false);
+                    ui.label(
+                        RichText::new("Sudah terbaru")
+                            .size(12.0)
+                            .strong()
+                            .color(t.emerald),
+                    );
                 }
                 UpdateUiState::Ready { version, .. } => {
-                    status_chip(
-                        ui,
-                        &format!("Siap v{version}"),
-                        p.ok_bg,
-                        p.ok_fg,
-                        p.ok_border,
+                    draw_status_dot(ui, t.emerald, true);
+                    ui.label(
+                        RichText::new(format!("Siap v{version}"))
+                            .size(12.0)
+                            .strong()
+                            .color(t.emerald),
                     );
                 }
                 UpdateUiState::Failed(msg) => {
                     ui.label(
                         RichText::new(format!("Gagal: {msg}"))
                             .size(12.0)
-                            .color(p.err_fg),
+                            .color(t.danger),
                     );
                 }
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if matches!(state.update_state, UpdateUiState::Ready { .. }) {
-                    let install_btn = egui::Button::new(
-                        RichText::new("Install Update")
-                            .size(12.5)
-                            .strong()
-                            .color(p.accent_ink),
-                    )
-                    .fill(p.accent)
-                    .stroke(stroke(1.2, p.border_strong));
-                    if ui.add(install_btn).clicked() {
+                    if primary_accent_button(ui, "Pasang Pembaruan", t).clicked() {
                         actions.push(UiAction::InstallUpdate);
                     }
-                } else if secondary_button(ui, "Cek Pembaruan", p).clicked() {
+                } else if secondary_button(ui, "Cek Pembaruan", t).clicked() {
                     actions.push(UiAction::CheckForUpdates);
                 }
             });
         });
 
+        ui.add_space(12.0);
+        subtle_divider(ui, t);
         ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
 
         let config_path = crate::config::config_path();
         ui.horizontal(|ui| {
@@ -1471,160 +1851,235 @@ fn render_settings_tab(
                     RichText::new("File Konfigurasi")
                         .size(12.5)
                         .strong()
-                        .color(p.ink),
+                        .color(t.ink),
                 );
                 ui.label(
                     RichText::new(config_path.display().to_string())
                         .monospace()
                         .size(11.5)
-                        .color(p.muted),
+                        .color(t.muted),
                 );
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary_button(ui, "Buka Folder Config", p).clicked() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, "Buka Folder Config", t).clicked() {
                     actions.push(UiAction::OpenConfigFolder);
                 }
             });
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(14.0);
 
     // ── Trusted Devices ─────────────────────────────────────────────────────
-    section_card(ui, p, |ui| {
+    section_card(ui, t, |ui| {
         ui.label(
-            RichText::new("Perangkat Dipercaya (Trusted Devices)")
-                .size(14.5)
+            RichText::new("Perangkat Dipercaya")
+                .size(15.0)
                 .strong()
-                .color(p.ink),
+                .color(t.ink),
         );
         ui.label(
             RichText::new(
-                "HP yang sudah pernah disetujui pairing-nya. Menghapus perangkat akan memutus koneksinya dan meminta pairing ulang.",
+                "HP yang sudah disetujui pairing-nya. Menghapus perangkat akan memutus koneksinya dan meminta pairing ulang.",
             )
             .size(12.0)
-            .color(p.muted),
+            .color(t.muted),
         );
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         if state.snapshot.trusted_devices.is_empty() {
             empty_box(
                 ui,
-                p,
+                t,
                 "Belum ada perangkat dipercaya. Saat HP Android pertama kali terhubung lewat LAN, setujui kode 6 digit untuk menyimpannya di sini.",
             );
         } else {
             for dev in &state.snapshot.trusted_devices {
                 egui::Frame::NONE
-                    .fill(p.inset)
-                    .stroke(stroke(1.0, p.border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .fill(t.control_bg)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(&dev.device_name)
                                         .size(13.5)
                                         .strong()
-                                        .color(p.ink),
+                                        .color(t.ink),
                                 );
                                 ui.label(
                                     RichText::new(&dev.device_id.0)
                                         .monospace()
                                         .size(11.5)
-                                        .color(p.muted),
+                                        .color(t.muted),
                                 );
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let forget_btn = egui::Button::new(
-                                        RichText::new("Hapus").size(12.0).strong().color(p.err_fg),
-                                    )
-                                    .fill(p.err_bg)
-                                    .stroke(stroke(1.0, p.err_border));
-                                    if ui.add(forget_btn).clicked() {
-                                        actions.push(UiAction::ForgetTrustedDevice(
-                                            dev.device_id.clone(),
-                                        ));
-                                    }
-                                },
-                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let forget_btn = egui::Button::new(
+                                    RichText::new("Hapus").size(12.0).strong().color(t.danger),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .min_size(Vec2::new(0.0, 28.0))
+                                .fill(t.danger_soft)
+                                .stroke(stroke(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        t.danger.r(),
+                                        t.danger.g(),
+                                        t.danger.b(),
+                                        95,
+                                    ),
+                                ))
+                                .corner_radius(CornerRadius::same(7));
+                                if ui.add(forget_btn).clicked() {
+                                    actions
+                                        .push(UiAction::ForgetTrustedDevice(dev.device_id.clone()));
+                                }
+                            });
                         });
                     });
-                ui.add_space(5.0);
+                ui.add_space(6.0);
             }
         }
     });
 }
 
-fn section_card(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
+fn section_card(ui: &mut egui::Ui, t: &Theme, add_contents: impl FnOnce(&mut egui::Ui)) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add_contents(ui);
+    });
+}
+
+fn empty_box(ui: &mut egui::Ui, t: &Theme, text: &str) {
     egui::Frame::NONE
-        .fill(p.surface)
-        .stroke(stroke(1.2, p.border))
+        .fill(t.control_bg)
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            add_contents(ui);
+            ui.label(RichText::new(text).size(12.5).color(t.muted));
         });
 }
 
-fn empty_box(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    egui::Frame::NONE
-        .fill(p.inset)
-        .stroke(stroke(1.0, p.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).size(12.5).color(p.muted));
-        });
-}
-
-fn status_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32, border: Color32) {
+fn subtle_pill(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) {
     egui::Frame::NONE
         .fill(bg)
-        .stroke(stroke(1.0, border))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(8, 2))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.5).strong().color(fg));
+            ui.label(RichText::new(label).size(11.0).strong().color(fg));
         });
 }
 
-fn meta_pill(ui: &mut egui::Ui, label: &str, value: &str, p: &Palette) {
-    egui::Frame::NONE
-        .fill(p.inset)
-        .stroke(stroke(1.0, p.border))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{label}:")).size(11.5).color(p.muted));
-                ui.label(RichText::new(value).size(11.5).strong().color(p.ink));
-            });
-        });
+fn primary_accent_button(ui: &mut egui::Ui, text: &str, t: &Theme) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(13.0).strong().color(t.accent_ink))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .min_size(Vec2::new(136.0, 34.0))
+            .fill(t.accent)
+            .stroke(stroke(1.0, Color32::TRANSPARENT))
+            .corner_radius(CornerRadius::same(8)),
+    )
 }
 
-fn secondary_button(ui: &mut egui::Ui, text: &str, p: &Palette) -> egui::Response {
-    secondary_button_enabled(ui, true, text, p)
+fn secondary_button(ui: &mut egui::Ui, text: &str, t: &Theme) -> egui::Response {
+    secondary_button_enabled(ui, true, text, t)
 }
 
 fn secondary_button_enabled(
     ui: &mut egui::Ui,
     enabled: bool,
     text: &str,
-    p: &Palette,
+    t: &Theme,
 ) -> egui::Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).size(12.5).strong().color(p.ink))
+        egui::Button::new(RichText::new(text).size(12.5).strong().color(t.ink))
             .wrap_mode(egui::TextWrapMode::Extend)
             .min_size(Vec2::new(0.0, 30.0))
-            .fill(p.bg)
-            .stroke(stroke(1.2, p.border_strong))
-            .corner_radius(CornerRadius::same(5)),
+            .fill(t.control_bg)
+            .stroke(stroke(1.0, t.border_control))
+            .corner_radius(CornerRadius::same(8)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn make_device_view() -> ConnectedDeviceView {
+        ConnectedDeviceView {
+            device_id: DeviceId("phone-1".to_string()),
+            name: "POCO F4".to_string(),
+            addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 14)), 23556),
+            transport: Some(TransportType::Wifi),
+            selected_source: AudioSource::Desktop,
+            selected_bitrate: Some(128_000),
+            buffer_preset: "auto".to_string(),
+            gain_db: 0.0,
+            last_gain_sent: 0.0,
+            last_gain_sent_at: Instant::now(),
+            match_pc_volume: false,
+            exclusive_mode: true,
+            exclusive_supported: None,
+        }
+    }
+
+    #[test]
+    fn unsupported_exclusive_mode_locks_and_disables_toggle() {
+        let mut dev = make_device_view();
+        dev.apply_synced_settings(SyncedPhoneSettings {
+            exclusive_mode: Some(true),
+            exclusive_supported: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(dev.exclusive_supported, Some(false));
+        assert!(!dev.exclusive_mode);
+    }
+
+    #[test]
+    fn supported_exclusive_mode_accepts_remote_updates() {
+        let mut dev = make_device_view();
+        dev.apply_synced_settings(SyncedPhoneSettings {
+            exclusive_mode: Some(false),
+            exclusive_supported: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(dev.exclusive_supported, Some(true));
+        assert!(!dev.exclusive_mode);
+
+        dev.apply_synced_settings(SyncedPhoneSettings {
+            exclusive_mode: Some(true),
+            ..Default::default()
+        });
+        assert!(dev.exclusive_mode);
+    }
+
+    #[test]
+    fn qr_payload_encodes_prioritized_ips_and_host_name() {
+        let ips = vec![
+            "192.168.1.4".to_string(),
+            "192.168.56.1".to_string(),
+            "192.168.1.4".to_string(),
+        ];
+        let payload = build_qr_connect_payload("Usika PC", &ips).expect("payload");
+        assert_eq!(
+            payload,
+            "gemacast://connect?ips=192.168.1.4,192.168.56.1&name=Usika%20PC"
+        );
+
+        let mut cache = None;
+        let qr = ensure_qr_cache(&mut cache, &payload).expect("qr generated");
+        assert!(qr.width >= 21);
+        assert_eq!(qr.modules.len(), qr.width * qr.width);
+    }
+
+    #[test]
+    fn qr_payload_is_none_without_ips() {
+        assert_eq!(build_qr_connect_payload("Usika", &[]), None);
+    }
 }

@@ -162,6 +162,8 @@ pub struct SyncedPhoneSettings {
     pub match_pc_volume: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_supported: Option<bool>,
 }
 
 /// PC-side output routing settings synchronized in real time to connected phones.
@@ -432,6 +434,7 @@ mod tests {
                 gain_db: Some(3.5),
                 match_pc_volume: Some(true),
                 exclusive_mode: Some(false),
+                exclusive_supported: Some(false),
             });
             let json = serde_json::to_string(&cmd).unwrap();
             let parsed: WsCommand = serde_json::from_str(&json).unwrap();
@@ -441,6 +444,8 @@ mod tests {
                     if s.buffer_preset.as_deref() == Some("fast")
                     && s.gain_db == Some(3.5)
                     && s.match_pc_volume == Some(true)
+                    && s.exclusive_mode == Some(false)
+                    && s.exclusive_supported == Some(false)
             ));
         }
 

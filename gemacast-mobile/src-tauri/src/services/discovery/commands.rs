@@ -98,3 +98,38 @@ pub fn forget_pc_identity(pc_id: DeviceId, state: State<'_, AppState>) -> Result
 pub fn get_paired_pc_ids(state: State<'_, AppState>) -> Result<Vec<DeviceId>, String> {
     DiscoveryService::new(state.network.as_ref(), state.platform.as_ref()).paired_pc_ids()
 }
+
+#[tauri::command]
+pub async fn scan_qr_code(
+    #[allow(unused_variables)] app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        use std::time::{Duration, Instant};
+
+        super::native::call_native_start_qr_scan(&app)?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let status = super::native::call_native_poll_qr_scan_result(&app)?;
+            if status == "PENDING" {
+                if Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                continue;
+            }
+            if status == "CANCELLED" || status == "IDLE" {
+                return Ok(None);
+            }
+            if let Some(payload) = status.strip_prefix("RESULT:") {
+                return Ok(Some(payload.to_string()));
+            }
+            return Err(format!("Unexpected QR scan status: {status}"));
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("QR code scanning is only supported on Android".to_string())
+    }
+}

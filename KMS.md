@@ -10,7 +10,7 @@ Baca dokumen ini bersama [CLAUDE.md](CLAUDE.md) dan [ARCHITECTURE.md](ARCHITECTU
 
 Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh perubahan di masa depan:
 
-1. **Aplikasi PC Native Rust (`gemacast-pc`)**: GUI desktop terintegrasi langsung di dalam `gemacast-pc.exe` memakai `eframe`/`egui` (tema Gruvbox Light & Dark) dengan integrasi system tray dan *minimize-to-tray* saat tombol tutup (`X`) diklik.
+1. **Aplikasi PC Native Rust (`gemacast-pc`)**: GUI desktop audio utility terintegrasi langsung di dalam `gemacast-pc.exe` memakai `eframe`/`egui` (`theme.rs` + `ui.rs`, layout left-sidebar dengan surface elevation Mode Gelap default `#111215` & Mode Terang, integrasi system tray, serta *minimize-to-tray* saat tombol tutup `X` diklik).
 2. **Volume PC Real-Time & Volume Mixer Parity**:
    - Volume master PC dibaca real-time tiap 150 ms (`volume_watcher.rs`) untuk memperbarui tampilan PC dan menyinkronkan ke HP.
    - Daftar aplikasi audio di PC dan HP secara default hanya menampilkan proses dengan sesi audio aktif (`has_audio_session == true`) dan selalu menyembunyikan proses `gemacast-pc` sendiri, dengan toggle opsional *"Semua proses"* / *"All"*.
@@ -30,7 +30,7 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
 - **JANGAN** mengganti atau memecah GUI desktop native `eframe`/`egui` kembali menjadi aplikasi berbasis browser/webview (Edge `--app`, Chrome, Electron, local web server) maupun wrapper Python/PyInstaller.
 - **JANGAN** mengubah perilaku tombol tutup jendela (`X`): menutup jendela harus menyembunyikan ke system tray, sedangkan keluar penuh hanya lewat tombol *Keluar Aplikasi (Quit)* atau menu tray *Quit*.
 - **JANGAN** menghapus `.wrap_mode(egui::TextWrapMode::Extend)` pada `secondary_button_enabled` di `gemacast-pc/src/ui.rs`, dan **JANGAN** membungkus tombol di dalam `ui.add_enabled_ui(...)` di dalam `horizontal_wrapped` atau memindah baris `render_output_routing_controls` ke kolom sempit (penyebab teks tombol terpotong vertikal).
-- **JANGAN** mengaktifkan kembali `style.interaction.selectable_labels = true` di `apply_theme` (`gemacast-pc/src/ui.rs`); biarkan `false` agar kursor mouse tetap panah desktop native (bukan I-beam seperti halaman web), sementara aksi salin disediakan lewat tombol `Salin`.
+- **JANGAN** mengaktifkan kembali `style.interaction.selectable_labels = true` di `apply_theme` (`gemacast-pc/src/theme.rs`); biarkan `false` agar kursor mouse tetap panah desktop native (bukan I-beam seperti halaman web), sementara aksi salin disediakan lewat tombol `Salin`.
 - **JANGAN** menghapus dukungan bundled ADB (`adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) di samping `gemacast-pc.exe`.
 
 ### B. Protokol Sinkronisasi 2 Arah & Anti Echo-Loop (`gemacast-core`, `gemacast-pc`, `gemacast-mobile`)
@@ -75,7 +75,7 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
 | Wire protocol & WSS sync | `gemacast-core/src/control/types.rs`, `commands.rs`, `ws.rs`, `ws_client.rs`, `ws_session.rs` |
 | OS volume, mute, & switch output (Windows) | `gemacast-core/src/ports/output_volume.rs`, `gemacast-core/src/adapters/output_volume/mod.rs`, `wasapi_endpoint.rs` |
 | PC auto-mute, auto-switch, & virtual output | `gemacast-pc/src/auto_mute.rs`, `vbcable.rs`, `config.rs`, `background.rs`, `tasks/volume_watcher.rs` |
-| PC desktop GUI & event bridge | `gemacast-pc/src/ui.rs`, `app.rs`, `events.rs`, `traits/tray_notifier.rs`, `adapters/tray.rs`, `tasks/command_handler.rs`, `tasks/control_dispatcher.rs` |
+| PC desktop GUI & event bridge | `gemacast-pc/src/theme.rs`, `ui.rs`, `app.rs`, `events.rs`, `traits/tray_notifier.rs`, `adapters/tray.rs`, `tasks/command_handler.rs`, `tasks/control_dispatcher.rs` |
 | Mobile Rust Tauri backend sync | `gemacast-mobile/src-tauri/src/services/audio/service.rs`, `commands.rs`, `lib.rs`, `traits/frontend_notifier.rs`, `adapters/frontend_notifier.rs`, `testing.rs` |
 | Mobile React store, controller, & UI | `gemacast-mobile/src/core/types.ts`, `tauri-bridge.ts`, `stores/app-store.ts`, `controllers/settings-controller.ts`, `connection-controller.ts`, `app-events-controller.ts`, `components/settings/GainSlider.tsx`, `PcOutputControl.tsx`, `SettingsDrawer.tsx`, `components/streamers/ProcessSelect.tsx` |
 | Android Gradle & APK CI | `gemacast-mobile/src-tauri/gen/android/buildSrc/settings.gradle.kts`, `.github/workflows/build-android-apk.yml` |

@@ -22,6 +22,8 @@ import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
 import androidx.core.content.FileProvider
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
 import java.math.BigInteger
 import java.security.KeyPairGenerator
@@ -48,6 +50,20 @@ class MainActivity : TauriActivity() {
     private val pcIdentityConfirmationState = PcIdentityConfirmationState()
     private var pcIdentityConfirmationDialog: AlertDialog? = null
     private var pcIdentityConfirmationDialogKey: PcIdentityConfirmationKey? = null
+    private val qrScanLock = Any()
+    private var qrScanState: String = "IDLE"
+    private val qrScanLauncher =
+            registerForActivityResult(ScanContract()) { result ->
+                val contents = result?.contents
+                synchronized(qrScanLock) {
+                    qrScanState =
+                            if (!contents.isNullOrBlank()) {
+                                "RESULT:$contents"
+                            } else {
+                                "CANCELLED"
+                            }
+                }
+            }
 
     /** Guards the battery-optimization prompt so it shows at most once per launch. */
     private var batteryOptimizationPrompted = false
@@ -526,6 +542,54 @@ class MainActivity : TauriActivity() {
      * ends the app.
      */
     @Keep
+    fun startQrScan(): String {
+        return try {
+            synchronized(qrScanLock) {
+                if (qrScanState == "PENDING") {
+                    return "PENDING"
+                }
+                qrScanState = "PENDING"
+            }
+            val options =
+                    ScanOptions().apply {
+                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        setPrompt("Arahkan kamera ke QR Code di Gemacast PC")
+                        setBeepEnabled(false)
+                        setOrientationLocked(false)
+                        setBarcodeImageEnabled(false)
+                    }
+            runOnUiThread {
+                try {
+                    qrScanLauncher.launch(options)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    synchronized(qrScanLock) {
+                        qrScanState = "ERROR: ${e.message ?: "Failed to open QR scanner"}"
+                    }
+                }
+            }
+            "STARTED"
+        } catch (e: Exception) {
+            e.printStackTrace()
+            synchronized(qrScanLock) {
+                qrScanState = "IDLE"
+            }
+            "ERROR: ${e.message}"
+        }
+    }
+
+    @Keep
+    fun pollQrScanResult(): String {
+        synchronized(qrScanLock) {
+            val current = qrScanState
+            if (current != "PENDING") {
+                qrScanState = "IDLE"
+            }
+            return current
+        }
+    }
+
+    @Keep
     fun finishAndRemoveAppTask(): String {
         return try {
             val finished = java.util.concurrent.CountDownLatch(1)
@@ -641,6 +705,11 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        synchronized(qrScanLock) {
+            if (qrScanState == "PENDING") {
+                qrScanState = "CANCELLED"
+            }
+        }
         pcIdentityConfirmationState.cancelAll()
         pcIdentityConfirmationDialog?.dismiss()
         pcIdentityConfirmationDialog = null

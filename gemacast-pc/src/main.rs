@@ -31,6 +31,7 @@ mod logging;
 mod pc_identity;
 mod state;
 pub mod tasks;
+mod theme;
 pub mod traits;
 mod tray;
 mod trusted_devices;
@@ -93,7 +94,7 @@ fn main() {
             .set_title("Gemacast")
             .set_description(
                 "Gemacast is running in the background\n\
-                 Click the system tray icon to open the control panel :)",
+                 Double-click the system tray icon to open the control panel :)",
             )
             .set_level(rfd::MessageLevel::Info)
             .show();

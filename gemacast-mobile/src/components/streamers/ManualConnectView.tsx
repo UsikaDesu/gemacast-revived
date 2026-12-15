@@ -1,40 +1,63 @@
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, QrCode } from 'lucide-react';
 import { useState } from 'react';
 
 type ManualConnectViewProps = {
   visible: boolean;
   ip: string;
   loading: boolean;
+  scanningQr: boolean;
   disabled: boolean;
+  scanDisabled: boolean;
   onIpChange: (ip: string) => void;
   onConnect: () => void;
+  onScanQr: () => void;
 };
 
 export function ManualConnectView({
   visible,
   ip,
   loading,
+  scanningQr,
   disabled,
+  scanDisabled,
   onIpChange,
   onConnect,
+  onScanQr,
 }: ManualConnectViewProps) {
   const [expanded, setExpanded] = useState(false);
   if (!visible) return null;
 
   return (
     <div className="surface-card relative z-0 mb-1 rounded-lg overflow-hidden">
-      <button
-        type="button"
-        className="flex w-full items-center justify-between px-4 py-3 text-sm font-medium text-card-foreground transition-colors hover:bg-accent/40"
-        onClick={() => setExpanded(!expanded)}
-        aria-expanded={expanded}
-        aria-controls="manual-connect-form"
-      >
-        Connect by Address
-        <ChevronDown
-          className={`h-4 w-4 text-muted-foreground transition-transform duration-200 ${expanded ? 'rotate-180' : 'rotate-0'}`}
-        />
-      </button>
+      <div className="flex items-center gap-2 pr-2.5">
+        <button
+          type="button"
+          className="flex flex-1 items-center justify-between px-4 py-3 text-sm font-medium text-card-foreground transition-colors hover:bg-accent/40"
+          onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+          aria-controls="manual-connect-form"
+        >
+          Connect by Address
+          <ChevronDown
+            className={`h-4 w-4 text-muted-foreground transition-transform duration-200 ${expanded ? 'rotate-180' : 'rotate-0'}`}
+          />
+        </button>
+
+        <button
+          type="button"
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-default)-0.2rem)] border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:bg-accent disabled:pointer-events-none ${scanDisabled && !scanningQr ? 'opacity-50' : ''}`}
+          onClick={onScanQr}
+          disabled={scanDisabled}
+          aria-label="Scan QR"
+        >
+          {scanningQr ? (
+            <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+          ) : (
+            <QrCode className="h-3.5 w-3.5 text-primary" />
+          )}
+          <span>Scan QR</span>
+        </button>
+      </div>
 
       <div
         id="manual-connect-form"

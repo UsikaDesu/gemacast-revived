@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'bun:test';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { useAppStore } from '../../stores/app-store';
 import { Status } from '../../core/types';
+import { manualConnectionController } from '../../controllers/manual-connection-controller';
 import { ManualConnect } from './ManualConnect';
 
 beforeEach(() => {
@@ -20,9 +21,27 @@ function expandAndRender() {
 }
 
 describe('ManualConnect', () => {
-  it('renders collapsed header', () => {
+  it('renders collapsed header and Scan QR button', () => {
     render(<ManualConnect />);
     expect(screen.getByText('Connect by Address')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Scan QR' })).toBeTruthy();
+  });
+
+  it('parses gemacast QR payloads with prioritized IPs and host name', () => {
+    expect(
+      manualConnectionController.parseQrPayload(
+        'gemacast://connect?ips=192.168.1.4,192.168.56.1,127.0.0.1&name=Usika%20PC',
+      ),
+    ).toEqual({
+      ips: ['192.168.1.4', '192.168.56.1'],
+      name: 'Usika PC',
+    });
+
+    expect(manualConnectionController.parseQrPayload('192.168.1.4')).toEqual({
+      ips: ['192.168.1.4'],
+    });
+
+    expect(manualConnectionController.parseQrPayload('https://example.com')).toBeNull();
   });
 
   it('renders input and connect button when expanded', () => {

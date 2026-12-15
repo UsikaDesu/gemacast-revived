@@ -6,7 +6,7 @@ use super::retry::RetryPolicy;
 use crate::domain::error::UpdaterError;
 
 pub const UPDATER_URL: &str =
-    "https://github.com/apirJS/gemacast/releases/latest/download/updater.json";
+    "https://github.com/UsikaDesu/gemacast-revived/releases/latest/download/updater.json";
 
 pub struct UpdateChecker {
     manifest_url: String,

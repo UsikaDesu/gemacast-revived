@@ -100,7 +100,7 @@ export class ConnectionController {
         deviceId: state.deviceInfo.deviceId,
         deviceName: state.deviceInfo.deviceName,
         mode: connectionMode,
-        exclusiveMode: settings.exclusiveMode,
+        exclusiveMode: state.exclusiveSupported && settings.exclusiveMode,
         jitterConfig: config,
         bitratePreset: settings.bitratePreset,
         customBitrateKbps: settings.customBitrateKbps,

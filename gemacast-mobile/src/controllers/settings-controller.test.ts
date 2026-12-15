@@ -110,6 +110,32 @@ describe('bidirectional settings sync', () => {
     expect(invokeCalls.some((c) => c.cmd === 'change_audio_bitrate')).toBe(false);
   });
 
+  it('reports exclusiveSupported=false and exclusiveMode=false to PC on unsupported phones', async () => {
+    connected();
+    useAppStore.getState().setExclusiveSupported(false);
+
+    await settingsController.pushCurrentSettingsToPc();
+
+    const syncCall = invokeCalls.find((c) => c.cmd === 'sync_phone_settings');
+    expect(syncCall?.args).toMatchObject({
+      settings: {
+        exclusiveMode: false,
+        exclusiveSupported: false,
+      },
+    });
+  });
+
+  it('ignores remote exclusiveMode enable when phone does not support it', async () => {
+    connected();
+    useAppStore.getState().updateSettings({ exclusiveMode: false });
+    useAppStore.getState().setExclusiveSupported(false);
+
+    await settingsController.applyRemotePhoneSettings({ exclusiveMode: true });
+
+    expect(useAppStore.getState().settings.exclusiveMode).toBe(false);
+    expect(invokeCalls.some((c) => c.cmd === 'restart_session')).toBe(false);
+  });
+
   it('updates PC output settings and rolls back on IPC error', async () => {
     useAppStore.getState().setPcSettings({
       outputMode: 'normal',

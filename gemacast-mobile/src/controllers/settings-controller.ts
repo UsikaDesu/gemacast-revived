@@ -107,7 +107,10 @@ export class SettingsController {
         if (patch.bufferPreset !== undefined) synced.bufferPreset = nextSettings.bufferPreset;
         if (patch.gainDb !== undefined) synced.gainDb = nextSettings.gainDb;
         if (patch.matchPcVolume !== undefined) synced.matchPcVolume = nextSettings.matchPcVolume;
-        if (patch.exclusiveMode !== undefined) synced.exclusiveMode = nextSettings.exclusiveMode;
+        if (patch.exclusiveMode !== undefined) {
+          synced.exclusiveMode = state.exclusiveSupported && nextSettings.exclusiveMode;
+          synced.exclusiveSupported = state.exclusiveSupported;
+        }
 
         if (Object.keys(synced).length > 0) {
           tauriBridge
@@ -142,7 +145,8 @@ export class SettingsController {
           bufferPreset: settings.bufferPreset,
           gainDb: settings.gainDb,
           matchPcVolume: settings.matchPcVolume,
-          exclusiveMode: settings.exclusiveMode,
+          exclusiveMode: state.exclusiveSupported && settings.exclusiveMode,
+          exclusiveSupported: state.exclusiveSupported,
         },
       });
     } catch (error) {

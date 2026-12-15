@@ -243,6 +243,19 @@ pub fn call_native_forget_pc_identity(app: &tauri::AppHandle, pc_id: &str) -> Re
     }
 }
 
+pub fn call_native_start_qr_scan(app: &tauri::AppHandle) -> Result<(), String> {
+    let result = call_native_string_method(app, "startQrScan", None)?;
+    if result == "STARTED" || result == "PENDING" {
+        Ok(())
+    } else {
+        Err(format!("unexpected QR scan start result: {result}"))
+    }
+}
+
+pub fn call_native_poll_qr_scan_result(app: &tauri::AppHandle) -> Result<String, String> {
+    call_native_string_method(app, "pollQrScanResult", None)
+}
+
 /// Ask Android to finish the activity and drop its task record, on the way out.
 ///
 /// Bounded wait rather than [`call_native_string_method`]'s blocking `recv()`: this

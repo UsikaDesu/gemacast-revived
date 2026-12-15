@@ -4,6 +4,8 @@
 //! - [`AppCommand`]: Sent *from* the desktop UI/tray *to* the background engine.
 
 use std::net::SocketAddr;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use eframe::egui;
@@ -43,6 +45,8 @@ pub struct PanelSnapshot {
 pub struct UiEventSender {
     tx: mpsc::Sender<TrayEvent>,
     ctx: Arc<Mutex<Option<egui::Context>>>,
+    #[cfg(windows)]
+    hwnd: Arc<AtomicIsize>,
 }
 
 impl UiEventSender {
@@ -50,6 +54,8 @@ impl UiEventSender {
         Self {
             tx,
             ctx: Arc::new(Mutex::new(None)),
+            #[cfg(windows)]
+            hwnd: Arc::new(AtomicIsize::new(0)),
         }
     }
 
@@ -60,8 +66,92 @@ impl UiEventSender {
         }
     }
 
+    /// Store the native Win32 `HWND` so tray events can wake or restore a hidden window.
+    #[cfg(windows)]
+    pub fn set_window_handle(&self, hwnd: isize) {
+        self.hwnd.store(hwnd, Ordering::Relaxed);
+    }
+
+    /// Restore and focus the native Win32 window (works even when hidden in the system tray).
+    #[cfg(windows)]
+    pub fn show_native_window(&self) {
+        let raw = self.hwnd.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = raw as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: `hwnd` is the application's root window handle stored on creation.
+        // `ShowWindowAsync` is safe to call from any thread without deadlocking the UI loop.
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync,
+            };
+            let cmd = if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            ShowWindowAsync(hwnd, cmd);
+            SetForegroundWindow(hwnd);
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn show_native_window(&self) {}
+
+    /// On Windows, hidden (`SW_HIDE`) windows do not receive OS-synthesized `WM_PAINT`
+    /// from `RedrawWindow`, so posting `WM_PAINT` directly wakes `winit`'s redraw handler
+    /// to process tray menu clicks, pairing dialogs, and shutdown events while in the tray.
+    #[cfg(windows)]
+    fn wake_if_hidden(&self) {
+        let raw = self.hwnd.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = raw as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: `hwnd` is our root window handle; `PostMessageW` is thread-safe.
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsWindowVisible, PostMessageW, WM_PAINT,
+            };
+            if IsWindowVisible(hwnd) == 0 {
+                PostMessageW(hwnd, WM_PAINT, 0, 0);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn wake_if_hidden(&self) {}
+
     pub fn send(&self, event: TrayEvent) -> Result<(), ()> {
+        let is_show_window = matches!(event, TrayEvent::ShowWindow);
+        let needs_hidden_wake = matches!(
+            event,
+            TrayEvent::ShowWindow
+                | TrayEvent::MenuClicked(_)
+                | TrayEvent::ConnectionApproval { .. }
+                | TrayEvent::ConnectionApprovalResult { .. }
+                | TrayEvent::DiscoveredDevice { .. }
+                | TrayEvent::DeviceLost { .. }
+                | TrayEvent::UpdateReady { .. }
+                | TrayEvent::UpdateFailed(_)
+                | TrayEvent::UpdateChecking
+                | TrayEvent::UpdateUpToDate
+                | TrayEvent::ClearUpdateStatus
+                | TrayEvent::FatalError(_)
+                | TrayEvent::FirewallWarning(_)
+                | TrayEvent::ShutdownRequested
+                | TrayEvent::ShutdownComplete
+        );
+
         self.tx.send(event).map_err(|_| ())?;
+
+        if is_show_window {
+            self.show_native_window();
+        }
+        if needs_hidden_wake {
+            self.wake_if_hidden();
+        }
         if let Ok(slot) = self.ctx.lock()
             && let Some(ctx) = slot.as_ref()
         {

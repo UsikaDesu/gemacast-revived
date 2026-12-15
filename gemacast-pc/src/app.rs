@@ -92,6 +92,54 @@ async fn wait_for_termination(ui_sender: UiEventSender) {
     let _ = ui_sender.send(TrayEvent::ShutdownRequested);
 }
 
+const TRAY_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(450);
+
+/// Detects a quick left double-click on the system tray icon, supporting both
+/// native OS `DoubleClick` events and rapid `Click(Down)` pairs (for shells
+/// like the Windows 11 tray overflow flyout that may emit consecutive clicks).
+#[derive(Default)]
+struct TrayDoubleClickDetector {
+    last_left_down: Option<Instant>,
+    last_triggered_at: Option<Instant>,
+}
+
+impl TrayDoubleClickDetector {
+    fn on_event(&mut self, event: &TrayIconEvent, now: Instant) -> bool {
+        match event {
+            TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.last_left_down = None;
+                if self
+                    .last_triggered_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < TRAY_DOUBLE_CLICK_WINDOW)
+                {
+                    return false;
+                }
+                self.last_triggered_at = Some(now);
+                true
+            }
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Down,
+                ..
+            } => {
+                if let Some(prev) = self.last_left_down
+                    && now.saturating_duration_since(prev) <= TRAY_DOUBLE_CLICK_WINDOW
+                {
+                    self.last_left_down = None;
+                    self.last_triggered_at = Some(now);
+                    return true;
+                }
+                self.last_left_down = Some(now);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Spawn blocking bridge threads that forward tray menu & icon clicks into [`UiEventSender`].
 fn spawn_tray_event_bridges(ui_sender: UiEventSender) {
     let menu_sender = ui_sender.clone();
@@ -106,19 +154,11 @@ fn spawn_tray_event_bridges(ui_sender: UiEventSender) {
 
     std::thread::spawn(move || {
         let receiver = TrayIconEvent::receiver();
+        let mut detector = TrayDoubleClickDetector::default();
         while let Ok(event) = receiver.recv() {
-            let should_open = matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                }
-            );
-            if should_open && ui_sender.send(TrayEvent::ShowWindow).is_err() {
+            if detector.on_event(&event, Instant::now())
+                && ui_sender.send(TrayEvent::ShowWindow).is_err()
+            {
                 break;
             }
         }
@@ -159,8 +199,8 @@ pub fn run() {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Gemacast PC")
-        .with_inner_size([880.0, 650.0])
-        .with_min_inner_size([720.0, 520.0])
+        .with_inner_size([960.0, 660.0])
+        .with_min_inner_size([780.0, 540.0])
         .with_visible(!user_config.start_minimized);
 
     if let Some(icon) = crate::tray::load_window_icon() {
@@ -177,7 +217,17 @@ pub fn run() {
         native_options,
         Box::new(move |cc| {
             ui_sender.set_context(cc.egui_ctx.clone());
-            crate::ui::apply_theme(&cc.egui_ctx, user_config.dark_mode);
+            #[cfg(windows)]
+            {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = cc.window_handle()
+                    && let RawWindowHandle::Win32(win32) = handle.as_raw()
+                {
+                    ui_sender.set_window_handle(win32.hwnd.get());
+                }
+            }
+            crate::theme::configure_fonts(&cc.egui_ctx);
+            crate::theme::apply_theme(&cc.egui_ctx, user_config.dark_mode);
 
             let tray_manager = match TrayManager::new() {
                 Ok(t) => t,
@@ -229,7 +279,8 @@ struct GemacastDesktopApp {
 }
 
 impl GemacastDesktopApp {
-    fn show_window(ctx: &egui::Context) {
+    fn show_window(&self, ctx: &egui::Context) {
+        self.ui_sender.show_native_window();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -532,7 +583,7 @@ impl GemacastDesktopApp {
                 self.ui_state.installing_vbcable = installing;
             }
             TrayEvent::ShowWindow => {
-                Self::show_window(ctx);
+                self.show_window(ctx);
                 let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
             }
             TrayEvent::MenuClicked(menu_id) => {
@@ -564,7 +615,7 @@ impl GemacastDesktopApp {
 
     fn handle_menu_event(&mut self, menu_id: &tray_icon::menu::MenuId, ctx: &egui::Context) {
         if *menu_id == self.tray.open_panel_item.id() {
-            Self::show_window(ctx);
+            self.show_window(ctx);
             let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
             return;
         }
@@ -744,5 +795,99 @@ impl eframe::App for GemacastDesktopApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let _ = self.command_tx.try_send(AppCommand::StopAllStreams);
         std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tray_icon::dpi::PhysicalPosition;
+    use tray_icon::{Rect, TrayIconId};
+
+    fn dummy_rect() -> Rect {
+        Rect {
+            position: PhysicalPosition::new(0.0, 0.0),
+            size: tray_icon::dpi::PhysicalSize::new(16, 16),
+        }
+    }
+
+    fn left_click(state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::new("test"),
+            position: PhysicalPosition::new(1.0, 1.0),
+            rect: dummy_rect(),
+            button: MouseButton::Left,
+            button_state: state,
+        }
+    }
+
+    fn left_double_click() -> TrayIconEvent {
+        TrayIconEvent::DoubleClick {
+            id: TrayIconId::new("test"),
+            position: PhysicalPosition::new(1.0, 1.0),
+            rect: dummy_rect(),
+            button: MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn single_left_click_does_not_open_window() {
+        let mut detector = TrayDoubleClickDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(&left_click(MouseButtonState::Down), t0));
+        assert!(!detector.on_event(
+            &left_click(MouseButtonState::Up),
+            t0 + Duration::from_millis(40)
+        ));
+    }
+
+    #[test]
+    fn slow_two_left_clicks_do_not_open_window() {
+        let mut detector = TrayDoubleClickDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(&left_click(MouseButtonState::Down), t0));
+        assert!(!detector.on_event(
+            &left_click(MouseButtonState::Down),
+            t0 + Duration::from_millis(800),
+        ));
+    }
+
+    #[test]
+    fn native_double_click_opens_window_once() {
+        let mut detector = TrayDoubleClickDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(&left_click(MouseButtonState::Down), t0));
+        assert!(detector.on_event(&left_double_click(), t0 + Duration::from_millis(180)));
+        assert!(!detector.on_event(
+            &left_click(MouseButtonState::Up),
+            t0 + Duration::from_millis(210)
+        ));
+    }
+
+    #[test]
+    fn rapid_consecutive_left_clicks_open_window_and_deduplicate_double_click() {
+        let mut detector = TrayDoubleClickDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(&left_click(MouseButtonState::Down), t0));
+        assert!(detector.on_event(
+            &left_click(MouseButtonState::Down),
+            t0 + Duration::from_millis(160),
+        ));
+        assert!(!detector.on_event(&left_double_click(), t0 + Duration::from_millis(165)));
+    }
+
+    #[test]
+    fn right_click_never_opens_window() {
+        let mut detector = TrayDoubleClickDetector::default();
+        let t0 = Instant::now();
+        let right_down = TrayIconEvent::Click {
+            id: TrayIconId::new("test"),
+            position: PhysicalPosition::new(1.0, 1.0),
+            rect: dummy_rect(),
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Down,
+        };
+        assert!(!detector.on_event(&right_down, t0));
+        assert!(!detector.on_event(&right_down, t0 + Duration::from_millis(100)));
     }
 }

@@ -123,7 +123,8 @@ impl TrayManager {
 
         let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu.clone()))
-            .with_tooltip("Gemacast");
+            .with_menu_on_left_click(false)
+            .with_tooltip("Gemacast PC (klik 2x untuk buka, klik kanan untuk menu)");
 
         let icon = load_icon().map_err(|e| {
             tray_icon::Error::OsError(std::io::Error::other(format!("Icon load failed: {e}")))
