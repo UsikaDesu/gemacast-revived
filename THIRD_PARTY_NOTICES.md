@@ -11,8 +11,10 @@ generating release compliance reports.
 | --- | --- | --- |
 | [tokio](https://crates.io/crates/tokio) | MIT | Async runtime |
 | [axum](https://crates.io/crates/axum) | MIT | HTTP and WebSocket control server |
-| [tao](https://crates.io/crates/tao) | Apache-2.0 / MIT | Desktop event loop |
+| [eframe](https://crates.io/crates/eframe) and [egui](https://crates.io/crates/egui) | Apache-2.0 / MIT | Native Rust desktop GUI |
 | [tray-icon](https://crates.io/crates/tray-icon) | Apache-2.0 / MIT | System tray integration |
+| [qrcode](https://crates.io/crates/qrcode) | MIT / Apache-2.0 | QR code generation for quick connect |
+| [if-addrs](https://crates.io/crates/if-addrs) | MIT / Apache-2.0 | Local network interface discovery |
 | [tauri](https://crates.io/crates/tauri) | Apache-2.0 / MIT | Mobile application framework |
 | [opus](https://crates.io/crates/opus) and [audiopus_sys](https://crates.io/crates/audiopus_sys) | MIT / BSD-3-Clause / ISC | Opus codec bindings |
 | [oboe](https://crates.io/crates/oboe) | Apache-2.0 | Android low-latency audio output |
@@ -41,6 +43,13 @@ generating release compliance reports.
 | [lucide-react](https://www.npmjs.com/package/lucide-react) | ISC | Icons |
 | [vite](https://www.npmjs.com/package/vite) | MIT | Build tooling |
 | [@tauri-apps/api](https://www.npmjs.com/package/@tauri-apps/api) | Apache-2.0 / MIT | Tauri frontend API |
+
+## Android native
+
+| Library | License | Purpose |
+| --- | --- | --- |
+| [Google Code Scanner](https://developers.google.com/ml-kit/vision/barcode-scanning/code-scanner) (`play-services-code-scanner`) | Android Software Development Kit License | Zero-permission QR code scanning with auto-zoom |
+| [ZXing Android Embedded](https://github.com/journeyapps/zxing-android-embedded) | Apache-2.0 | Fallback QR code scanner |
 
 ## Website
 

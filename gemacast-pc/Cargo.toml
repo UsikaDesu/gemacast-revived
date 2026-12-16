@@ -71,7 +71,7 @@ windows-sys = { version = "0.59", features = [
 
 # ── Linux .deb packaging (cargo-deb) ─────────────────────────────────────────
 [package.metadata.deb]
-maintainer = "Echa Apriliyanto <echa.apriliyanto.dev@gmail.com>"
+maintainer = "UsikaDesu"
 section = "sound"
 depends = "$auto"
 assets = [

@@ -5,17 +5,18 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
   <!--
-    WiX v4 MSI installer for Gemacast.
+    WiX v4/v6 MSI installer for Gemacast Revived (fork of Gemacast by Echa Apriliyanto).
     Provides install, upgrade, repair, and clean uninstall support.
     UI flow is defined in CustomUI.wxs.
 
-    UpgradeCode preserved from the old cargo-wix MSI for upgrade compatibility.
+    Uses a dedicated fork UpgradeCode and registry path so it installs cleanly alongside
+    or independently from upstream apirJS/gemacast.
   -->
 
-  <Package Name="Gemacast"
-           Manufacturer="Echa Apriliyanto"
+  <Package Name="Gemacast Revived"
+           Manufacturer="UsikaDesu"
            Version="$(var.Version)"
-           UpgradeCode="6D490F3C-E477-4FC8-ABF4-71D7CFEA7B53"
+           UpgradeCode="1CA62685-7DA2-4BA9-8EB1-4E254D016EEC"
            Scope="perMachine"
            InstallerVersion="500"
            Compressed="yes">
@@ -35,7 +36,7 @@
     <Property Id="INSTALLFOLDER" Secure="yes">
       <RegistrySearch Id="RememberedInstallFolder"
                       Root="HKLM"
-                      Key="Software\EchaApriliyanto\Gemacast"
+                      Key="Software\UsikaDesu\GemacastRevived"
                       Name="InstallDir"
                       Type="raw"
                       Bitness="always64" />
@@ -110,12 +111,12 @@
          replaced by it. -->
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLROOT" Name=".">
-        <Directory Id="INSTALLFOLDER" Name="Gemacast" />
+        <Directory Id="INSTALLFOLDER" Name="Gemacast Revived" />
       </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ApplicationProgramsFolder" Name="Gemacast" />
+      <Directory Id="ApplicationProgramsFolder" Name="Gemacast Revived" />
     </StandardDirectory>
 
     <!-- ===== Application Files ===== -->
@@ -128,14 +129,14 @@
               Source="$(var.SourceDir)\gemacast-pc.exe"
               KeyPath="yes">
           <fire:FirewallException Id="GemacastFirewallTcp"
-                                  Name="Gemacast (TCP)"
-                                  Description="Allow Gemacast inbound TCP for audio streaming"
+                                  Name="Gemacast Revived (TCP)"
+                                  Description="Allow Gemacast Revived inbound TCP for audio streaming"
                                   Protocol="tcp"
                                   Scope="any"
                                   Profile="all" />
           <fire:FirewallException Id="GemacastFirewallUdp"
-                                  Name="Gemacast (UDP)"
-                                  Description="Allow Gemacast inbound UDP for device discovery"
+                                  Name="Gemacast Revived (UDP)"
+                                  Description="Allow Gemacast Revived inbound UDP for device discovery"
                                   Protocol="udp"
                                   Scope="any"
                                   Profile="all" />
@@ -165,7 +166,7 @@
       <Component Id="CleanupBinFolder" Guid="*">
         <RemoveFolder Id="RemoveBinDir" Directory="BinSubfolder" On="both" />
         <RegistryValue Root="HKCU"
-                       Key="Software\EchaApriliyanto\Gemacast"
+                       Key="Software\UsikaDesu\GemacastRevived"
                        Name="BinCleanup"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -174,7 +175,7 @@
       <Component Id="CleanupInstallFolder" Guid="*">
         <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLFOLDER" On="uninstall" />
         <RegistryValue Root="HKCU"
-                       Key="Software\EchaApriliyanto\Gemacast"
+                       Key="Software\UsikaDesu\GemacastRevived"
                        Name="InstallDirCleanup"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -182,19 +183,19 @@
       <!-- Clean up the registry key tree on uninstall -->
       <Component Id="CleanupRegistry" Guid="*">
         <RegistryValue Root="HKCU"
-                       Key="Software\EchaApriliyanto\Gemacast"
+                       Key="Software\UsikaDesu\GemacastRevived"
                        Name="Installed"
                        Type="integer" Value="1" KeyPath="yes" />
         <!-- HKLM, not HKCU: a per-machine install must not remember its location per-user.
              Read back by the RememberedInstallFolder search above. -->
         <RegistryValue Root="HKLM"
-                       Key="Software\EchaApriliyanto\Gemacast"
+                       Key="Software\UsikaDesu\GemacastRevived"
                        Name="InstallDir"
                        Type="string" Value="[INSTALLFOLDER]" />
-        <RemoveRegistryKey Id="RemoveGemacastKey" Root="HKCU" Key="Software\EchaApriliyanto\Gemacast" Action="removeOnUninstall" />
-        <RemoveRegistryKey Id="RemoveVendorKey" Root="HKCU" Key="Software\EchaApriliyanto" Action="removeOnUninstall" />
-        <RemoveRegistryKey Id="RemoveGemacastKeyMachine" Root="HKLM" Key="Software\EchaApriliyanto\Gemacast" Action="removeOnUninstall" />
-        <RemoveRegistryKey Id="RemoveVendorKeyMachine" Root="HKLM" Key="Software\EchaApriliyanto" Action="removeOnUninstall" />
+        <RemoveRegistryKey Id="RemoveGemacastKey" Root="HKCU" Key="Software\UsikaDesu\GemacastRevived" Action="removeOnUninstall" />
+        <RemoveRegistryKey Id="RemoveVendorKey" Root="HKCU" Key="Software\UsikaDesu" Action="removeOnUninstall" />
+        <RemoveRegistryKey Id="RemoveGemacastKeyMachine" Root="HKLM" Key="Software\UsikaDesu\GemacastRevived" Action="removeOnUninstall" />
+        <RemoveRegistryKey Id="RemoveVendorKeyMachine" Root="HKLM" Key="Software\UsikaDesu" Action="removeOnUninstall" />
       </Component>
 
     </ComponentGroup>
@@ -208,14 +209,14 @@
     <DirectoryRef Id="ApplicationProgramsFolder">
       <Component Id="StartMenuShortcut" Guid="*">
         <Shortcut Id="AppStartMenuShortcut"
-                  Name="Gemacast"
+                  Name="Gemacast Revived"
                   Description="Low-latency real-time audio streaming from PC to Android"
                   Target="[INSTALLFOLDER]gemacast-pc.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ProductICO" />
         <RemoveFolder Id="CleanStartMenu" On="uninstall" />
         <RegistryValue Root="HKCU"
-                       Key="Software\EchaApriliyanto\Gemacast"
+                       Key="Software\UsikaDesu\GemacastRevived"
                        Name="StartMenuInstalled"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -226,14 +227,14 @@
     <StandardDirectory Id="DesktopFolder">
       <Component Id="DesktopShortcut" Guid="*" Condition="CREATEDESKTOPSHORTCUT = 1">
         <Shortcut Id="AppDesktopShortcut"
-                  Name="Gemacast"
+                  Name="Gemacast Revived"
                   Description="Low-latency real-time audio streaming from PC to Android"
                   Target="[INSTALLFOLDER]gemacast-pc.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ProductICO" />
-        <RemoveFile Id="CleanDesktopShortcut" Name="Gemacast.lnk" On="uninstall" />
+        <RemoveFile Id="CleanDesktopShortcut" Name="Gemacast Revived.lnk" On="uninstall" />
         <RegistryValue Root="HKCU"
-                       Key="Software\EchaApriliyanto\Gemacast"
+                       Key="Software\UsikaDesu\GemacastRevived"
                        Name="DesktopInstalled"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -241,7 +242,7 @@
 
     <!-- ===== Features ===== -->
 
-    <Feature Id="Main" Title="Gemacast" Level="1">
+    <Feature Id="Main" Title="Gemacast Revived" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
@@ -251,9 +252,9 @@
 
     <Icon Id="ProductICO" SourceFile="$(var.IconDir)\Product.ico" />
     <Property Id="ARPPRODUCTICON" Value="ProductICO" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/apirJS/gemacast" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/apirJS/gemacast" />
-    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/apirJS/gemacast/releases" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/UsikaDesu/gemacast-revived" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/UsikaDesu/gemacast-revived" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/UsikaDesu/gemacast-revived/releases" />
     <!-- Hide Modify button — single-feature installer, nothing to modify -->
     <Property Id="ARPNOMODIFY" Value="1" />
 

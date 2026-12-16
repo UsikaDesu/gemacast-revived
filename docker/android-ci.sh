@@ -9,9 +9,9 @@ if [ -f /etc/gemacast-android-env ]; then
 fi
 
 export TAURI_ANDROID_PROJECT_PATH="${TAURI_ANDROID_PROJECT_PATH:-/work/gemacast-mobile/src-tauri/gen/android}"
-export WRY_ANDROID_PACKAGE="${WRY_ANDROID_PACKAGE:-com.apir.gemacast}"
+export WRY_ANDROID_PACKAGE="${WRY_ANDROID_PACKAGE:-com.usikadesu.gemacast}"
 export WRY_ANDROID_LIBRARY="${WRY_ANDROID_LIBRARY:-gemacast_mobile_lib}"
-export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="${WRY_ANDROID_KOTLIN_FILES_OUT_DIR:-/work/gemacast-mobile/src-tauri/gen/android/app/src/main/java/com/apir/gemacast/generated}"
+export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="${WRY_ANDROID_KOTLIN_FILES_OUT_DIR:-/work/gemacast-mobile/src-tauri/gen/android/app/src/main/java/com/usikadesu/gemacast/generated}"
 
 mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
 cd /work

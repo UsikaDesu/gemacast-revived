@@ -19,8 +19,9 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
    - Installer 1-klik VB-CABLE resmi yang bertanda tangan Microsoft + deteksi dan auto-switch otomatis saat HP tersambung, serta **auto-restore** wajib ke perangkat fisik/status mute semula saat disconnect, stop stream, atau keluar aplikasi.
 4. **Sinkronisasi Pengaturan 2 Arah Real-Time (PC <-> HP)**:
    - Seluruh pengaturan bersama (Sumber Audio, Bitrate, Buffer Preset, Audio Gain `-24..+12 dB`, Match Volume With PC, Exclusive Mode, serta PC Output Mode & Target Device) sinkron dua arah lewat kanal WSS terenkripsi tanpa echo-loop.
-5. **Build APK Android Mandiri di GitHub Actions**:
-   - Workflow `.github/workflows/build-android-apk.yml` membangun dan menandatangani APK ARM64 (dan opsional universal) tanpa bergantung pada secrets repository upstream.
+5. **Build APK & Rilis Mandiri di GitHub Actions**:
+   - Workflow `.github/workflows/build-android-apk.yml` membangun APK dev pada setiap push ke `main` (tetap mendukung fallback self-signed dev bila secrets kosong).
+   - Workflow `.github/workflows/release.yml` membangun dan mempublikasikan rilis resmi **Windows + Android** (`.msi`, portable `.zip`, signed ARM64 & Universal `.apk`, `updater.json`, dan `SHA256SUMS.txt`) pada tag `v*` dengan package ID fork `com.usikadesu.gemacast` dan wajib memakai persistent Android keystore di GitHub Secrets.
 
 ---
 
@@ -64,7 +65,7 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
 ### F. Git, Remote, & Kebersihan Repository
 - **JANGAN** pernah mengubah `upstream` (`apirJS/gemacast`) agar bisa di-push; biarkan `no_push`. Semua push hanya ke `origin` (`https://github.com/UsikaDesu/gemacast-revived.git`).
 - **JANGAN** meng-commit folder prototipe sementara, `node_modules/`, binary hasil build (`target/`), keystore privat, atau file log lokal.
-- Workflow upstream `.github/workflows/prepare-release.yml` (*Release Please*) memang gagal di fork karena tidak memiliki secret bot developer asli — jangan buang waktu memperbaiki atau menambahkan token palsu di sana kecuali diminta eksplisit oleh pemilik repo.
+- **JANGAN** mengubah Android `applicationId` (`com.usikadesu.gemacast`) atau MSI `UpgradeCode` (`1CA62685-7DA2-4BA9-8EB1-4E254D016EEC`) setelah `v0.7.0` dirilis ke publik karena akan memutus kompatibilitas upgrade pengguna.
 
 ---
 

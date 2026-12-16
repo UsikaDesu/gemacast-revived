@@ -23,8 +23,8 @@ Frontend commands are defined in each application's `package.json`.
 ## Setup
 
 ```bash
-git clone https://github.com/apirJS/gemacast.git
-cd gemacast
+git clone https://github.com/UsikaDesu/gemacast-revived.git
+cd gemacast-revived
 ```
 
 Install dependencies for the frontend being developed:
@@ -38,7 +38,7 @@ Install dependencies for the frontend being developed:
 
 | Host | Requirements |
 | --- | --- |
-| Windows | MSVC C++ build tools, Windows SDK, Clang, CMake; WebView2 for the Tauri desktop UI |
+| Windows | MSVC C++ build tools, Windows SDK, Clang, CMake (native `eframe`/`egui` desktop UI — no WebView2 required) |
 | macOS | Xcode command-line tools and CMake; ScreenCaptureKit uses a Swift bridge |
 | Linux | PipeWire, WirePlumber, ALSA, GTK3, AppIndicator, WebKit2GTK, and their development packages |
 
@@ -127,9 +127,9 @@ Bash:
 
 ```bash
 export TAURI_ANDROID_PROJECT_PATH="$PWD/gemacast-mobile/src-tauri/gen/android"
-export WRY_ANDROID_PACKAGE="com.apir.gemacast"
+export WRY_ANDROID_PACKAGE="com.usikadesu.gemacast"
 export WRY_ANDROID_LIBRARY="gemacast_mobile_lib"
-export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$TAURI_ANDROID_PROJECT_PATH/app/src/main/java/com/apir/gemacast/generated"
+export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$TAURI_ANDROID_PROJECT_PATH/app/src/main/java/com/usikadesu/gemacast/generated"
 mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
 cargo ndk -t arm64-v8a clippy --workspace --exclude gemacast-pc -- -D warnings
 ```
@@ -138,9 +138,9 @@ PowerShell:
 
 ```powershell
 $env:TAURI_ANDROID_PROJECT_PATH = (Resolve-Path 'gemacast-mobile/src-tauri/gen/android').Path
-$env:WRY_ANDROID_PACKAGE = 'com.apir.gemacast'
+$env:WRY_ANDROID_PACKAGE = 'com.usikadesu.gemacast'
 $env:WRY_ANDROID_LIBRARY = 'gemacast_mobile_lib'
-$env:WRY_ANDROID_KOTLIN_FILES_OUT_DIR = Join-Path $env:TAURI_ANDROID_PROJECT_PATH 'app/src/main/java/com/apir/gemacast/generated'
+$env:WRY_ANDROID_KOTLIN_FILES_OUT_DIR = Join-Path $env:TAURI_ANDROID_PROJECT_PATH 'app/src/main/java/com/usikadesu/gemacast/generated'
 New-Item -ItemType Directory -Force -Path $env:WRY_ANDROID_KOTLIN_FILES_OUT_DIR | Out-Null
 cargo ndk -t arm64-v8a clippy --workspace --exclude gemacast-pc -- -D warnings
 ```
@@ -192,7 +192,7 @@ PC panic reports overwrite `crash.log` in the configuration directory:
 
 ## Reporting bugs
 
-Include these fields in an [issue](https://github.com/apirJS/gemacast/issues):
+Include these fields in an [issue](https://github.com/UsikaDesu/gemacast-revived/issues):
 
 - PC and Android app versions or source commit.
 - PC OS and audio device; phone model and Android version.
@@ -209,6 +209,4 @@ Target `main`. Include the change, test commands and results, and affected
 platforms. Protocol changes require matching PC and phone changes. Repository
 constraints are in [CLAUDE.md](CLAUDE.md).
 
-Release-please manages versions from the root `Cargo.toml`. CI runs on pull
-requests to `main` and manual dispatch; release preparation runs on pushes to
-`main`, and packaging runs for version tags.
+CI runs on pull requests to `main` and manual dispatch; pushing a version tag (`v*`, e.g. `v0.7.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish Windows (`.msi` + portable `.zip`), signed Android (`.apk`), and `updater.json`.

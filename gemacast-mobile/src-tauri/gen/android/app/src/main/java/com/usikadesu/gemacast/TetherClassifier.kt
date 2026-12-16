@@ -1,4 +1,4 @@
-package com.apir.gemacast
+package com.usikadesu.gemacast
 
 /**
  * Classifies the phone's *tethering* interfaces so a Wi-Fi hotspot is never

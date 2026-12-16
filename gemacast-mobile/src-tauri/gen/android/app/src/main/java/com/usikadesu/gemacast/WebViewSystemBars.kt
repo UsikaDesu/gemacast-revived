@@ -1,4 +1,4 @@
-package com.apir.gemacast
+package com.usikadesu.gemacast
 
 import android.view.View
 import androidx.core.graphics.Insets

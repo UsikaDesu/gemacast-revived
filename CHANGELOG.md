@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.0](https://github.com/UsikaDesu/gemacast-revived/compare/v0.6.0...v0.7.0) (2026-12-16)
+
+First official **Windows + Android** public release of **Gemacast Revived** (fork of [apirJS/gemacast](https://github.com/apirJS/gemacast) by Echa Apriliyanto).
+
+### Features
+
+* **pc:** native Rust (`eframe`/`egui`) desktop audio utility UI with dark/light themes, left sidebar navigation, live connected phone controls, latency/jitter/RTT telemetry chips, QR Code quick-connect, Windows Volume Mixer parity, native arrow cursor, and double-click tray restore
+* **pc:** 3-mode automatic PC output routing (`Normal`, `Mute Hardware`, `Switch to Virtual Output` via Windows `IPolicyConfig`) with guaranteed auto-restore on disconnect/stop/update/shutdown and hardened 1-click VB-CABLE installer (Authenticode verified + isolated temp staging)
+* **pc:** Windows Public Wi-Fi guard via `INetworkListManager` (pauses LAN broadcasting automatically on startup or while hidden in tray until explicitly approved, while keeping USB ADB loopback active)
+* **sync:** real-time bidirectional settings synchronization over WSS (Audio Source, Bitrate, Buffer Preset, Audio Gain `-24..+12 dB`, Match Volume With PC, Exclusive Mode capability lock, and PC Output Routing)
+* **mobile:** QR Code quick-connect powered by Google Code Scanner (with auto-zoom) and ZXing fallback, `Known Devices` / `Unknown Devices` discovery sections, and in-session-only Auto Reconnect
+* **release:** dedicated fork Android package ID (`com.usikadesu.gemacast`), isolated Windows MSI installer (`Gemacast Revived`), and self-contained Windows + Android GitHub Releases & `updater.json` workflow
+
+### Bug Fixes
+
+* **core:** fixed WASAPI root ancestor PID walk so parent launchers (`explorer.exe`, `HYP.exe`) no longer appear as phantom audio apps, and added RAII `CoUninitialize` guards + resilient per-session enumeration
+* **core:** graceful HTTP 404 handling in `UpdateChecker`, HTTP client timeouts, forward-compatible unknown `WsEvent` skipping, and `SessionGeneration` validation on WebSocket sync commands
+* **mobile:** resolved real PC `deviceId` and hostname during QR/manual probe, re-applied `Match Volume With PC` on reconnect, prevented stale telemetry ticks across sessions, and prevented QR scanner `PENDING` wedge on timeout
+
 ## [0.6.0](https://github.com/apirJS/gemacast/compare/v0.5.3...v0.6.0) (2026-09-25)
 
 

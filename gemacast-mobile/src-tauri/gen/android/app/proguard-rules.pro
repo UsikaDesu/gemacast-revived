@@ -37,7 +37,7 @@
 # -keepclassmembers rather than -keep: aapt's rule already keeps the class alive,
 # so only the members need pinning. `public <methods>` covers all 15 without a
 # hand-maintained list and leaves private helpers minifiable.
--keepclassmembers class com.apir.gemacast.MainActivity {
+-keepclassmembers class com.usikadesu.gemacast.MainActivity {
     public <methods>;
 }
 

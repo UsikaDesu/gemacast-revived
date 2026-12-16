@@ -1,8 +1,8 @@
 {
   "$schema": "tauri.schema.json",
-  "productName": "Gemacast",
-  "version": "0.6.0",
-  "identifier": "com.apir.gemacast",
+  "productName": "Gemacast Revived",
+  "version": "0.7.0",
+  "identifier": "com.usikadesu.gemacast",
   "build": {
     "beforeDevCommand": "bun run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "withGlobalTauri": false,
     "windows": [
       {
-        "title": "Gemacast",
+        "title": "Gemacast Revived",
         "width": 800,
         "height": 600
       }

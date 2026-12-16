@@ -1,6 +1,9 @@
-# Full MSI installer test: custom-folder cycle -> install -> verify -> smoke test ->
-# uninstall while running -> verify cleanup.
+﻿# Full MSI installer test: custom-folder cycle -> install -> verify -> optional GUI smoke test ->
+# uninstall -> verify cleanup.
 # Expects env var: MSI_PATH (absolute path to the .msi file)
+param(
+    [switch]$SkipGuiSmokeTest
+)
 $ErrorActionPreference = 'Stop'
 
 $msiPath = $env:MSI_PATH
@@ -9,7 +12,7 @@ if (-not $msiPath -or -not (Test-Path $msiPath)) {
     exit 1
 }
 
-$regKey = "HKLM:\SOFTWARE\EchaApriliyanto\Gemacast"
+$regKey = "HKLM:\SOFTWARE\UsikaDesu\GemacastRevived"
 
 # The block the installer excludes from ephemeral allocation. Mirrors
 # gemacast-core's Ports:: constants and Product.wxs's netsh custom actions.
@@ -31,7 +34,7 @@ function Test-PortExclusion($proto) {
 # It cannot gate the dialog wiring itself - that needs a human clicking Change.
 Write-Host "=== Installing MSI to a custom folder ==="
 $customRoot = "$env:SystemDrive\GemacastCustomTest"
-$customDir = "$customRoot\Gemacast"
+$customDir = "$customRoot\Gemacast Revived"
 
 $proc = Start-Process msiexec -ArgumentList "/i", "`"$msiPath`"", "/qn", "/norestart", "INSTALLROOT=`"$customRoot`"" -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
@@ -106,7 +109,7 @@ Write-Host "MSI installed successfully"
 
 # ── Verify Installation ───────────────────────────────────────────────────
 Write-Host "`n=== Verifying Installation ==="
-$installDir = "$env:ProgramFiles\Gemacast"
+$installDir = "$env:ProgramFiles\Gemacast Revived"
 $errors = @()
 
 # Check main executable
@@ -126,18 +129,18 @@ foreach ($f in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
 }
 
 # Check firewall rules
-$tcpRule = netsh advfirewall firewall show rule name="Gemacast (TCP)" 2>&1
-if ($tcpRule -match "Gemacast") {
+$tcpRule = netsh advfirewall firewall show rule name="Gemacast Revived (TCP)" 2>&1
+if ($tcpRule -match "Gemacast Revived") {
     Write-Host "PASS: TCP firewall rule exists"
 } else {
-    $errors += "TCP firewall rule 'Gemacast (TCP)' not found"
+    $errors += "TCP firewall rule 'Gemacast Revived (TCP)' not found"
 }
 
-$udpRule = netsh advfirewall firewall show rule name="Gemacast (UDP)" 2>&1
-if ($udpRule -match "Gemacast") {
+$udpRule = netsh advfirewall firewall show rule name="Gemacast Revived (UDP)" 2>&1
+if ($udpRule -match "Gemacast Revived") {
     Write-Host "PASS: UDP firewall rule exists"
 } else {
-    $errors += "UDP firewall rule 'Gemacast (UDP)' not found"
+    $errors += "UDP firewall rule 'Gemacast Revived (UDP)' not found"
 }
 
 # Check port reservation
@@ -150,7 +153,7 @@ foreach ($proto in @("tcp", "udp")) {
 }
 
 # Check Start Menu shortcut
-$startMenu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Gemacast.lnk"
+$startMenu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Gemacast Revived\Gemacast Revived.lnk"
 if (Test-Path $startMenu) {
     Write-Host "PASS: Start Menu shortcut exists"
 } else {
@@ -163,27 +166,19 @@ if (Test-Path $startMenu) {
     }
 }
 
-# Smoke test: start the app and deliberately leave it running, so the uninstall
-# below has to close it. That is the second reported bug - Restart Manager cannot
-# close a tray app or a windowless adb, so without the rescheduled terminate the
-# uninstall stops on the "files in use" dialog.
-Write-Host "`nSmoke test: starting gemacast-pc.exe..."
-$app = Start-Process -FilePath "$installDir\gemacast-pc.exe" -PassThru
-
 try {
-    Start-Sleep -Seconds 10
+    if (-not $SkipGuiSmokeTest) {
+        Write-Host "`nSmoke test: starting gemacast-pc.exe..."
+        $app = Start-Process -FilePath "$installDir\gemacast-pc.exe" -PassThru
+        Start-Sleep -Seconds 10
 
-    if ($app.HasExited) {
-        $errors += "gemacast-pc.exe exited prematurely with code $($app.ExitCode)"
+        if ($app.HasExited) {
+            $errors += "gemacast-pc.exe exited prematurely with code $($app.ExitCode)"
+        } else {
+            Write-Host "PASS: gemacast-pc.exe is running (PID $($app.Id))"
+        }
     } else {
-        Write-Host "PASS: gemacast-pc.exe is running (PID $($app.Id))"
-    }
-
-    $watchdogAdb = Get-Process adb -ErrorAction SilentlyContinue
-    if ($watchdogAdb) {
-        Write-Host "NOTE: the app's ADB watchdog already started a server"
-    } else {
-        Write-Host "NOTE: no ADB server from the app; starting one directly"
+        Write-Host "`nNOTE: Skipping GUI launch smoke test (-SkipGuiSmokeTest; headless CI runner has no OpenGL GPU)"
     }
 
     $null = & "$installDir\adb.exe" kill-server 2>$null
@@ -254,14 +249,14 @@ if (Test-Path $installDir) {
 }
 
 # Firewall rules should be cleaned up
-$tcpRule = netsh advfirewall firewall show rule name="Gemacast (TCP)" 2>&1
+$tcpRule = netsh advfirewall firewall show rule name="Gemacast Revived (TCP)" 2>&1
 if ($tcpRule -match "No rules match") {
     Write-Host "PASS: TCP firewall rule removed"
 } else {
     $errors += "TCP firewall rule still exists after uninstall"
 }
 
-$udpRule = netsh advfirewall firewall show rule name="Gemacast (UDP)" 2>&1
+$udpRule = netsh advfirewall firewall show rule name="Gemacast Revived (UDP)" 2>&1
 if ($udpRule -match "No rules match") {
     Write-Host "PASS: UDP firewall rule removed"
 } else {

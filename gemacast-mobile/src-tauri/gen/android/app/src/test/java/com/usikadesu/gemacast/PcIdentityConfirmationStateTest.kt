@@ -1,4 +1,4 @@
-package com.apir.gemacast
+package com.usikadesu.gemacast
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

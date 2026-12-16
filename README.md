@@ -2,13 +2,15 @@
 
 # <img src="assets/logo_transparent.svg" height="56" alt="Gemacast logo" valign="middle" /> Gemacast Revived
 
+[![Release](https://github.com/UsikaDesu/gemacast-revived/actions/workflows/release.yml/badge.svg)](https://github.com/UsikaDesu/gemacast-revived/releases)
 [![Build Android APK](https://github.com/UsikaDesu/gemacast-revived/actions/workflows/build-android-apk.yml/badge.svg)](https://github.com/UsikaDesu/gemacast-revived/actions/workflows/build-android-apk.yml)
 [![License](https://img.shields.io/github/license/UsikaDesu/gemacast-revived)](LICENSE)
 [![Upstream](https://img.shields.io/badge/fork%20of-apirJS%2Fgemacast-blue)](https://github.com/apirJS/gemacast)
 
 PC-to-Android low-latency audio streaming over Wi-Fi, USB tethering, or ADB.
 
-[Android APK Builds](https://github.com/UsikaDesu/gemacast-revived/actions/workflows/build-android-apk.yml) ·
+[Releases (Windows & Android)](https://github.com/UsikaDesu/gemacast-revived/releases) ·
+[Changelog](CHANGELOG.md) ·
 [Architecture](ARCHITECTURE.md) · [KMS & Guardrails](KMS.md) ·
 [Contributing](CONTRIBUTING.md) · [Original Project](https://github.com/apirJS/gemacast)
 
@@ -22,41 +24,43 @@ The PC application captures system or per-application audio and streams it to on
 
 Building on the original Gemacast architecture, this fork adds:
 
-- **Native Desktop Audio Utility UI (`gemacast-pc`)**: Full desktop control panel compiled directly into `gemacast-pc.exe` using Rust (`eframe`/`egui`), featuring a left navigation sidebar, dark and light themes, live connected phone cards, network/port diagnostics, and minimize-to-tray behavior.
-- **Automatic PC Audio Output Routing (3 Modes) + 1-Click VB-CABLE**:
+- **Native Desktop Audio Utility UI (`gemacast-pc`)**: Full desktop control panel compiled directly into `gemacast-pc.exe` using Rust (`eframe`/`egui`), featuring a left navigation sidebar, dark and light themes, live connected phone cards with buffer/jitter/RTT telemetry, network/port diagnostics, double-click tray restore, and minimize-to-tray behavior.
+- **QR Code Quick Connect & Smarter Device Discovery**:
+  - Instant QR pairing generated in `gemacast-pc` and scanned in Android via Google Code Scanner (with auto-zoom) and ZXing fallback.
+  - Discovery list cleanly separates **Known Devices** (previously paired PCs matched by permanent cryptographic PC ID) from **Unknown Devices**, while Auto Reconnect only triggers when an active in-session stream drops unexpectedly.
+- **Windows Public Wi-Fi Guard**:
+  - Detects active Windows network profiles (`Public` / `Private` / `Domain`) and automatically pauses unencrypted Wi-Fi LAN broadcasting on Public networks until explicitly approved, while keeping USB ADB loopback active and safe.
+- **Automatic PC Audio Output Routing (3 Modes) + Hardened 1-Click VB-CABLE**:
   - **Normal**: Keep PC audio playing locally while streaming.
   - **Mute Hardware**: Automatically mute PC hardware speakers while a phone is connected.
-  - **Switch to Virtual Output**: Automatically switches the Windows default audio endpoint via WASAPI (`IPolicyConfig`) to a virtual output device (such as **VB-CABLE**) so local speakers stay silent even when adjusting PC volume, with guaranteed automatic restoration when streaming stops or the app exits.
-  - Includes a built-in **1-click installer** for the official Microsoft-signed VB-CABLE virtual audio driver and automatic virtual device detection.
+  - **Switch to Virtual Output**: Automatically switches the Windows default audio endpoint via WASAPI (`IPolicyConfig`) to a virtual output device (such as **VB-CABLE**) so local speakers stay silent even when adjusting PC volume, with guaranteed automatic restoration when streaming stops, updates install, or the app exits.
+  - Includes a built-in **1-click installer** for the official VB-CABLE virtual audio driver with Authenticode signature verification before UAC elevation.
 - **Windows Volume Mixer Parity & Real-Time PC Volume**:
   - Live PC master volume monitoring (150 ms polling) synced to both the PC UI and connected Android devices.
   - Default application audio list on both PC and Android is filtered to active audio sessions matching Windows Volume Mixer (automatically excluding `gemacast-pc` to prevent feedback loops), with an optional toggle to show all processes.
 - **Real-Time Bidirectional Settings Sync (PC <-> Android)**:
   - Audio Source, Bitrate (Opus / Raw PCM), Buffer Preset, Audio Gain (`-24 dB` to `+12 dB`), Match Volume With PC, Exclusive Mode (safely guarded per device capability), and PC Output Mode / Target Device stay synchronized in real time over encrypted WSS.
-- **Self-Contained Android APK CI**:
-  - Dedicated GitHub Actions workflow ([`build-android-apk.yml`](.github/workflows/build-android-apk.yml)) builds and signs installable Android APKs directly in this fork without requiring upstream signing secrets.
+- **Self-Contained Fork Releases & Package Isolation**:
+  - Uses dedicated Android package ID (`com.usikadesu.gemacast`) and isolated Windows MSI installer (`Gemacast Revived`) so it can coexist cleanly with upstream Gemacast, with automated Windows + Android GitHub Releases and in-app `updater.json` support.
 
 ## Platforms
 
-| Platform | Audio implementation |
-| --- | --- |
-| Windows | WASAPI desktop and per-process capture, automatic output routing (`IPolicyConfig`), native desktop UI; cpal desktop fallback |
-| Linux | PipeWire desktop and per-process capture; cpal desktop fallback |
-| macOS 13+ | ScreenCaptureKit desktop and per-process capture; cpal desktop fallback |
-| macOS 11–12 | cpal desktop capture; no per-process capture |
-| Android 8.0+ (API 26) | Native playback through Oboe |
+| Platform | Status in `v0.7.0` | Audio implementation |
+| --- | --- | --- |
+| Windows 10/11 (x64) | **Officially supported & tested** | WASAPI desktop and per-process capture, automatic output routing (`IPolicyConfig`), native desktop UI; cpal fallback |
+| Android 8.0+ (API 26) | **Officially supported & tested** | Native playback through Oboe (`com.usikadesu.gemacast`) |
+| Linux / macOS | *Inherited from upstream — untested in this fork* | PipeWire / ScreenCaptureKit / cpal (no prebuilt release binaries in v0.7.0) |
 
-> **Note:** Primary testing in this fork is on **Windows 11 + Android**. Linux and macOS targets are inherited from upstream and may require local testing. The macOS cpal path requires system audio routed to a capture device, ScreenCaptureKit requires Screen Recording permission, and iOS is not implemented.
+## Getting Started & Downloads
 
-## Getting Started & Builds
+### Prebuilt Releases (Recommended — Windows & Android)
 
-### Android APK (GitHub Actions)
+Download the latest release from [GitHub Releases](https://github.com/UsikaDesu/gemacast-revived/releases):
 
-Prebuilt Android APKs are generated automatically by the [Build Android APK](https://github.com/UsikaDesu/gemacast-revived/actions/workflows/build-android-apk.yml) workflow:
+- **Windows:** Install `gemacast-pc-x86_64-pc-windows-msvc.msi` (recommended; enables in-app auto-updates) or extract the portable `gemacast-pc-x86_64-pc-windows-msvc.zip`.
+- **Android:** Install `gemacast-mobile-arm64.apk` (recommended for most modern phones) or `gemacast-mobile-universal.apk`.
 
-1. Open the latest successful **Build Android APK** run in the **Actions** tab.
-2. Download the `gemacast-mobile-apk` artifact and extract the `.apk` file.
-3. Install the APK on your Android device (sideloading enabled).
+Development snapshot APKs are also built on every `main` push by [Build Android APK](https://github.com/UsikaDesu/gemacast-revived/actions/workflows/build-android-apk.yml).
 
 ### Building the PC App from Source (Windows)
 

@@ -1,4 +1,4 @@
-package com.apir.gemacast
+package com.usikadesu.gemacast
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
