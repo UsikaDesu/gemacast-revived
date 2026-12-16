@@ -205,6 +205,15 @@ async fn handle_ws_command<P: ProcessLister + 'static>(
                 })
                 .await;
         }
+        WsCommand::ReportTelemetry(telemetry) => {
+            let _ =
+                state
+                    .command_tx
+                    .try_send(crate::control::ControlCommand::ReportPhoneTelemetry {
+                        device_id: device_id.clone(),
+                        telemetry,
+                    });
+        }
     }
 
     Ok(())

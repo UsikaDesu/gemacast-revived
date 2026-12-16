@@ -1,4 +1,4 @@
-use gemacast_core::control::types::{SyncedPcSettings, SyncedPhoneSettings};
+use gemacast_core::control::types::{PhoneTelemetry, SyncedPcSettings, SyncedPhoneSettings};
 use gemacast_core::domain::types::{DeviceId, DiscoveredDevice};
 
 pub trait FrontendNotifier: Send + Sync {
@@ -33,4 +33,9 @@ pub trait FrontendNotifier: Send + Sync {
     fn emit_pc_settings_synced(&self, settings: SyncedPcSettings);
 
     fn emit_service_command(&self, command: String);
+
+    /// Latest finite buffer/jitter/RTT snapshot for periodic reporting to the PC control panel.
+    fn latest_phone_telemetry(&self) -> Option<PhoneTelemetry> {
+        None
+    }
 }

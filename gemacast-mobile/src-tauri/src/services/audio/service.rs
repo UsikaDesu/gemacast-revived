@@ -594,44 +594,55 @@ impl AudioService {
                     let _ = sender.send(WsCommand::SyncPhoneSettings(pending)).await;
                 }
 
+                let mut telemetry_tick =
+                    tokio::time::interval(std::time::Duration::from_millis(500));
+                telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
                 loop {
-                    match ws_client.recv_event().await {
-                        Ok(WsEvent::HeartbeatAcknowledged) => {
-                            session.record_control_heartbeat().await;
-                        }
-                        Ok(WsEvent::Disconnect) => {
-                            *ws_command_tx.lock().await = None;
-                            notifier.emit_ws_disconnect();
-                            return;
-                        }
-                        Ok(WsEvent::Error { message }) => {
-                            *ws_command_tx.lock().await = None;
-                            notifier.emit_ws_error(message);
-                            notifier.emit_ws_disconnect();
-                            return;
-                        }
-                        Ok(WsEvent::VolumeChanged { level }) => {
-                            VolumeController::apply_pc_level(&volume_mix, session.as_ref(), level)
-                                .await;
-                            notifier.emit_pc_volume_changed(level);
-                        }
-                        Ok(WsEvent::PhoneSettingsSynced(settings)) => {
-                            if let Some(bitrate) = settings.bitrate {
-                                session.update_bitrate(bitrate).await;
+                    tokio::select! {
+                        _ = telemetry_tick.tick() => {
+                            if let Some(telemetry) = notifier.latest_phone_telemetry() {
+                                let _ = sender.try_send(WsCommand::ReportTelemetry(telemetry));
                             }
-                            notifier.emit_phone_settings_synced(settings);
                         }
-                        Ok(WsEvent::PcSettingsSynced(settings)) => {
-                            notifier.emit_pc_settings_synced(settings);
-                        }
-                        Err(error) => {
-                            *ws_command_tx.lock().await = None;
-                            tracing::warn!("WebSocket control channel dropped: {error}");
-                            if retry_delay.is_zero() {
+                        event = ws_client.recv_event() => match event {
+                            Ok(WsEvent::HeartbeatAcknowledged) => {
+                                session.record_control_heartbeat().await;
+                            }
+                            Ok(WsEvent::Disconnect) => {
+                                *ws_command_tx.lock().await = None;
+                                notifier.emit_ws_disconnect();
                                 return;
                             }
-                            tokio::time::sleep(retry_delay).await;
-                            break;
+                            Ok(WsEvent::Error { message }) => {
+                                *ws_command_tx.lock().await = None;
+                                notifier.emit_ws_error(message);
+                                notifier.emit_ws_disconnect();
+                                return;
+                            }
+                            Ok(WsEvent::VolumeChanged { level }) => {
+                                VolumeController::apply_pc_level(&volume_mix, session.as_ref(), level)
+                                    .await;
+                                notifier.emit_pc_volume_changed(level);
+                            }
+                            Ok(WsEvent::PhoneSettingsSynced(settings)) => {
+                                if let Some(bitrate) = settings.bitrate {
+                                    session.update_bitrate(bitrate).await;
+                                }
+                                notifier.emit_phone_settings_synced(settings);
+                            }
+                            Ok(WsEvent::PcSettingsSynced(settings)) => {
+                                notifier.emit_pc_settings_synced(settings);
+                            }
+                            Err(error) => {
+                                *ws_command_tx.lock().await = None;
+                                tracing::warn!("WebSocket control channel dropped: {error}");
+                                if retry_delay.is_zero() {
+                                    return;
+                                }
+                                tokio::time::sleep(retry_delay).await;
+                                break;
+                            }
                         }
                     }
                 }

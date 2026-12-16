@@ -423,6 +423,12 @@ impl ControlDispatcher {
             } => {
                 self.tray.notify_phone_settings_updated(device_id, settings);
             }
+            ControlCommand::ReportPhoneTelemetry {
+                device_id,
+                telemetry,
+            } => {
+                self.tray.notify_phone_telemetry(device_id, telemetry);
+            }
             ControlCommand::RequestSettingsSync { device_id } => {
                 let pc_settings = self.auto_mute.to_synced_pc_settings();
                 let _ = ControlEventBus::send(

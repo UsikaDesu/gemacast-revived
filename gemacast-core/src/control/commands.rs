@@ -4,7 +4,7 @@ use tokio::sync::oneshot;
 
 use crate::control::auth::SessionGeneration;
 use crate::control::types::{
-    DeviceAuthRequest, PresenceResponse, SourcesResponse, SyncedPhoneSettings,
+    DeviceAuthRequest, PhoneTelemetry, PresenceResponse, SourcesResponse, SyncedPhoneSettings,
 };
 use crate::domain::types::{AudioSource, DeviceId};
 
@@ -62,4 +62,9 @@ pub enum ControlCommand {
     },
     /// A phone's WebSocket connected and should receive the current PC settings snapshot.
     RequestSettingsSync { device_id: DeviceId },
+    /// Phone reported live playback buffer latency, jitter, and RTT over WebSocket.
+    ReportPhoneTelemetry {
+        device_id: DeviceId,
+        telemetry: PhoneTelemetry,
+    },
 }

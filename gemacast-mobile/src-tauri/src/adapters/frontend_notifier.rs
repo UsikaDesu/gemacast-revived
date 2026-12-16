@@ -1,15 +1,20 @@
 use crate::traits::FrontendNotifier;
-use gemacast_core::control::types::{SyncedPcSettings, SyncedPhoneSettings};
+use gemacast_core::control::types::{PhoneTelemetry, SyncedPcSettings, SyncedPhoneSettings};
 use gemacast_core::domain::types::{DeviceId, DiscoveredDevice};
+use std::sync::Mutex;
 use tauri::Emitter;
 
 pub struct TauriFrontendNotifier {
     app_handle: tauri::AppHandle,
+    latest_telemetry: Mutex<Option<PhoneTelemetry>>,
 }
 
 impl TauriFrontendNotifier {
     pub fn new(app_handle: tauri::AppHandle) -> Self {
-        Self { app_handle }
+        Self {
+            app_handle,
+            latest_telemetry: Mutex::new(None),
+        }
     }
 }
 
@@ -52,6 +57,17 @@ impl FrontendNotifier for TauriFrontendNotifier {
     }
 
     fn emit_audio_telemetry(&self, latency: f32, is_active: bool, jitter_ms: f32) {
+        if latency.is_finite()
+            && jitter_ms.is_finite()
+            && let Ok(mut slot) = self.latest_telemetry.lock()
+        {
+            let prev_rtt = slot.and_then(|t| t.rtt_ms);
+            *slot = Some(PhoneTelemetry {
+                buffer_ms: latency.max(0.0),
+                jitter_ms: jitter_ms.max(0.0),
+                rtt_ms: prev_rtt,
+            });
+        }
         #[derive(serde::Serialize, Clone)]
         #[serde(rename_all = "camelCase")]
         struct AudioTelemetry {
@@ -74,6 +90,13 @@ impl FrontendNotifier for TauriFrontendNotifier {
     }
 
     fn emit_network_rtt(&self, rtt_ms: f32) {
+        if rtt_ms.is_finite()
+            && let Ok(mut slot) = self.latest_telemetry.lock()
+        {
+            let mut next = slot.unwrap_or_default();
+            next.rtt_ms = Some(rtt_ms.max(0.0));
+            *slot = Some(next);
+        }
         let _ = self.app_handle.emit("network-rtt", rtt_ms);
     }
 
@@ -99,5 +122,9 @@ impl FrontendNotifier for TauriFrontendNotifier {
 
     fn emit_service_command(&self, command: String) {
         let _ = self.app_handle.emit("service-command", command);
+    }
+
+    fn latest_phone_telemetry(&self) -> Option<PhoneTelemetry> {
+        self.latest_telemetry.lock().ok().and_then(|slot| *slot)
     }
 }

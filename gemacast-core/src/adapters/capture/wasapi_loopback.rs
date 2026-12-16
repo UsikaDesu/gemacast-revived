@@ -697,20 +697,25 @@ pub unsafe fn get_process_list() -> Result<std::collections::HashMap<u32, String
 
 /// Query the default audio endpoint's session manager for PIDs with active
 /// audio sessions. Returns the set of process IDs currently producing audio.
+/// Return non-expired, non-System-Sounds audio session PIDs mapped to whether
+/// the session is currently `AudioSessionStateActive` (`true`) vs `Inactive` (`false`).
 ///
 /// # Safety
 ///
 /// Calls COM interfaces (`CoInitializeEx`, `CoCreateInstance`,
 /// `IAudioSessionManager2`, `IAudioSessionEnumerator`). Safe to call
 /// from any thread; COM is initialized with `COINIT_MULTITHREADED`.
-pub unsafe fn get_audio_process_list() -> Result<std::collections::HashSet<u32>, GemaCastError> {
-    let mut set = std::collections::HashSet::new();
+pub unsafe fn get_audio_process_list() -> Result<std::collections::HashMap<u32, bool>, GemaCastError>
+{
+    let mut sessions = std::collections::HashMap::<u32, bool>::new();
 
     unsafe {
         use windows::Win32::{
+            Foundation::S_OK,
             Media::Audio::{
-                IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
-                MMDeviceEnumerator, eConsole, eRender,
+                AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl,
+                IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice,
+                IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
             },
             System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
         };
@@ -738,21 +743,70 @@ pub unsafe fn get_audio_process_list() -> Result<std::collections::HashSet<u32>,
             .map_err(AudioError::WindowsApi)?;
 
         for i in 0..session_count {
-            use windows::Win32::Media::Audio::{IAudioSessionControl, IAudioSessionControl2};
-
             let session: IAudioSessionControl = session_enumerator
                 .GetSession(i)
                 .map_err(AudioError::WindowsApi)?;
 
+            let state = session.GetState().map_err(AudioError::WindowsApi)?;
+            if state == AudioSessionStateExpired {
+                continue;
+            }
+
             let session2: IAudioSessionControl2 = session.cast().map_err(AudioError::WindowsApi)?;
 
-            let pid = session2.GetProcessId().map_err(AudioError::WindowsApi)?;
+            // Skip Windows "System Sounds" session (often owned by explorer.exe or PID 0).
+            if session2.IsSystemSoundsSession() == S_OK {
+                continue;
+            }
 
-            set.insert(pid);
+            let pid = session2.GetProcessId().map_err(AudioError::WindowsApi)?;
+            if pid == 0 {
+                continue;
+            }
+
+            let is_active = state == AudioSessionStateActive;
+            sessions
+                .entry(pid)
+                .and_modify(|active| *active |= is_active)
+                .or_insert(is_active);
         }
     }
 
-    Ok(set)
+    Ok(sessions)
+}
+
+fn resolve_root_ancestor_pid(
+    pid: u32,
+    exe_lower: &str,
+    parent_map: &std::collections::HashMap<u32, (u32, String)>,
+) -> u32 {
+    let target_exe = if exe_lower.ends_with(".exe") {
+        exe_lower.to_string()
+    } else {
+        format!("{exe_lower}.exe")
+    };
+    let mut current = pid;
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(current);
+
+    while let Some((parent_pid, _)) = parent_map.get(&current) {
+        if *parent_pid == 0 || visited.contains(parent_pid) {
+            break;
+        }
+        // Check the PARENT's executable name (not `current`'s!) so we never step
+        // out of the target app into its launcher (e.g. explorer.exe or HYP.exe).
+        let Some((_, parent_exe)) = parent_map.get(parent_pid) else {
+            break;
+        };
+        if *parent_exe == target_exe || *parent_exe == exe_lower {
+            current = *parent_pid;
+            visited.insert(current);
+        } else {
+            break;
+        }
+    }
+
+    current
 }
 
 /// Walk the process tree upward from `pid` to find the topmost ancestor
@@ -787,26 +841,7 @@ pub fn get_root_ancestor_pid(pid: u32, exe_lower: &str) -> u32 {
         return pid;
     }
 
-    // Walk upward from `pid` as long as the parent has the same exe name
-    let target_exe = format!("{}.exe", exe_lower);
-    let mut current = pid;
-    let mut visited = std::collections::HashSet::new();
-    visited.insert(current);
-
-    while let Some((parent_pid, parent_exe)) = parent_map.get(&current) {
-        if *parent_pid == 0 || visited.contains(parent_pid) {
-            break;
-        }
-        // Check if parent has the same executable name
-        if *parent_exe == target_exe || *parent_exe == exe_lower {
-            current = *parent_pid;
-            visited.insert(current);
-        } else {
-            break;
-        }
-    }
-
-    current
+    resolve_root_ancestor_pid(pid, exe_lower, &parent_map)
 }
 
 #[cfg(test)]
@@ -945,6 +980,19 @@ mod tests {
                 "the exclusion belongs in `get_process_list`, not in the walk — \
                  `get_root_ancestor_pid` needs every entry to climb parent links"
             );
+        }
+
+        #[test]
+        fn root_ancestor_stops_before_different_parent_launcher() {
+            let mut map = std::collections::HashMap::new();
+            map.insert(500, (0, "explorer.exe".to_string()));
+            map.insert(1000, (500, "chrome.exe".to_string()));
+            map.insert(20868, (1000, "chrome.exe".to_string()));
+            map.insert(9000, (500, "hyp.exe".to_string()));
+            map.insert(31160, (9000, "starrail.exe".to_string()));
+
+            assert_eq!(resolve_root_ancestor_pid(20868, "chrome", &map), 1000);
+            assert_eq!(resolve_root_ancestor_pid(31160, "starrail", &map), 31160);
         }
     }
 }

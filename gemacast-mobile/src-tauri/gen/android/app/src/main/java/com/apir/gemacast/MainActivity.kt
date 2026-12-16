@@ -22,6 +22,9 @@ import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
 import androidx.core.content.FileProvider
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
@@ -541,6 +544,25 @@ class MainActivity : TauriActivity() {
      * Deliberately does not kill the process — Rust owns that, so there is exactly one place that
      * ends the app.
      */
+    private fun launchZxingQrFallback() {
+        val options =
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                    setPrompt("Arahkan kamera ke QR Code di Gemacast PC")
+                    setBeepEnabled(false)
+                    setOrientationLocked(false)
+                    setBarcodeImageEnabled(false)
+                }
+        try {
+            qrScanLauncher.launch(options)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            synchronized(qrScanLock) {
+                qrScanState = "ERROR: ${e.message ?: "Failed to open QR scanner"}"
+            }
+        }
+    }
+
     @Keep
     fun startQrScan(): String {
         return try {
@@ -550,22 +572,37 @@ class MainActivity : TauriActivity() {
                 }
                 qrScanState = "PENDING"
             }
-            val options =
-                    ScanOptions().apply {
-                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                        setPrompt("Arahkan kamera ke QR Code di Gemacast PC")
-                        setBeepEnabled(false)
-                        setOrientationLocked(false)
-                        setBarcodeImageEnabled(false)
-                    }
             runOnUiThread {
                 try {
-                    qrScanLauncher.launch(options)
+                    val gmsOptions =
+                            GmsBarcodeScannerOptions.Builder()
+                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                                    .enableAutoZoom()
+                                    .build()
+                    GmsBarcodeScanning.getClient(this, gmsOptions)
+                            .startScan()
+                            .addOnSuccessListener { barcode ->
+                                val raw = barcode.rawValue
+                                synchronized(qrScanLock) {
+                                    qrScanState =
+                                            if (!raw.isNullOrBlank()) {
+                                                "RESULT:$raw"
+                                            } else {
+                                                "CANCELLED"
+                                            }
+                                }
+                            }
+                            .addOnCanceledListener {
+                                synchronized(qrScanLock) { qrScanState = "CANCELLED" }
+                            }
+                            .addOnFailureListener { e ->
+                                e.printStackTrace()
+                                // Fallback to ZXing when Google Play Services barcode module is unavailable.
+                                launchZxingQrFallback()
+                            }
                 } catch (e: Exception) {
                     e.printStackTrace()
-                    synchronized(qrScanLock) {
-                        qrScanState = "ERROR: ${e.message ?: "Failed to open QR scanner"}"
-                    }
+                    launchZxingQrFallback()
                 }
             }
             "STARTED"

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use eframe::egui;
 use gemacast_core::adapters::output_volume::OutputDeviceInfo;
-use gemacast_core::control::types::SyncedPhoneSettings;
+use gemacast_core::control::types::{PhoneTelemetry, SyncedPhoneSettings};
 use gemacast_core::domain::types::{AudioSource, DeviceId, ProcessInfo, TransportType};
 
 use crate::auto_mute::{OutputRoutingStatus, PcOutputMode};
@@ -214,6 +214,11 @@ pub enum TrayEvent {
     PhoneSettingsUpdated {
         device_id: DeviceId,
         settings: SyncedPhoneSettings,
+    },
+    /// Live buffer latency, jitter, and RTT reported by a connected phone.
+    PhoneTelemetryUpdated {
+        device_id: DeviceId,
+        telemetry: PhoneTelemetry,
     },
     /// PC output configuration was updated remotely (e.g. from a connected phone).
     PcConfigUpdated {

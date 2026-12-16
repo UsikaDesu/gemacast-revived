@@ -42,6 +42,23 @@ impl ProcessLister for DefaultProcessLister {
     }
 }
 
+/// Windows desktop shell processes often keep an idle (`Inactive`) WASAPI session
+/// around after playing a one-off UI chime or notification. Only treat them as
+/// active Volume Mixer apps while they are actively producing audio.
+#[cfg(any(target_os = "windows", test))]
+fn should_include_windows_audio_session(process_name: &str, is_active: bool) -> bool {
+    let normalized = process_name
+        .trim()
+        .strip_suffix(".exe")
+        .or_else(|| process_name.trim().strip_suffix(".EXE"))
+        .unwrap_or(process_name.trim());
+    let is_windows_shell = normalized.eq_ignore_ascii_case("explorer")
+        || normalized.eq_ignore_ascii_case("ShellExperienceHost")
+        || normalized.eq_ignore_ascii_case("SearchHost")
+        || normalized.eq_ignore_ascii_case("StartMenuExperienceHost");
+    if is_windows_shell { is_active } else { true }
+}
+
 #[cfg(target_os = "windows")]
 fn windows_list_processes() -> Vec<ProcessInfo> {
     use crate::adapters::capture::wasapi_loopback;
@@ -52,8 +69,8 @@ fn windows_list_processes() -> Vec<ProcessInfo> {
         Err(_) => return Vec::new(),
     };
 
-    let audio_pids = match unsafe { wasapi_loopback::get_audio_process_list() } {
-        Ok(pids) => pids,
+    let audio_sessions = match unsafe { wasapi_loopback::get_audio_process_list() } {
+        Ok(sessions) => sessions,
         Err(_) => return Vec::new(),
     };
 
@@ -63,8 +80,11 @@ fn windows_list_processes() -> Vec<ProcessInfo> {
     // critical for multi-process apps like Chrome where audio is produced
     // by a child renderer process, not the main browser PID.
     let mut audio_root_pids = HashSet::<u32>::new();
-    for &audio_pid in &audio_pids {
+    for (&audio_pid, &is_active) in &audio_sessions {
         if let Some(name) = all_pids.get(&audio_pid) {
+            if !should_include_windows_audio_session(name, is_active) {
+                continue;
+            }
             let root_pid = wasapi_loopback::get_root_ancestor_pid(audio_pid, &name.to_lowercase());
             audio_root_pids.insert(root_pid);
         }
@@ -517,3 +537,18 @@ mod tests {
 }
 
 // macOS SCK tests removed — ScreenCaptureKit disabled (untested)
+
+#[cfg(test)]
+mod windows_session_filter_tests {
+    use super::should_include_windows_audio_session;
+
+    #[test]
+    fn hides_idle_windows_shell_sessions_but_keeps_regular_apps() {
+        assert!(!should_include_windows_audio_session("explorer", false));
+        assert!(!should_include_windows_audio_session("explorer.exe", false));
+        assert!(should_include_windows_audio_session("explorer", true));
+        assert!(should_include_windows_audio_session("chrome", false));
+        assert!(should_include_windows_audio_session("chrome", true));
+        assert!(should_include_windows_audio_session("spotify.exe", false));
+    }
+}

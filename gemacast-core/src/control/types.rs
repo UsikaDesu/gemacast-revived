@@ -183,6 +183,16 @@ pub struct SyncedPcSettings {
     pub output_devices: Vec<OutputDeviceInfo>,
 }
 
+/// Live playback & network telemetry reported by a connected phone to the PC.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneTelemetry {
+    pub buffer_ms: f32,
+    pub jitter_ms: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE", tag = "type", content = "payload")]
 pub enum WsEvent {
@@ -206,6 +216,7 @@ pub enum WsCommand {
         #[serde(rename = "targetDeviceId", default)]
         target_device_id: Option<String>,
     },
+    ReportTelemetry(PhoneTelemetry),
 }
 
 #[cfg(test)]
@@ -480,6 +491,24 @@ mod tests {
                 WsCommand::UpdatePcSettings { output_mode, target_device_id }
                     if output_mode == "switch_output_device"
                     && target_device_id.as_deref() == Some("vb-cable")
+            ));
+        }
+
+        #[test]
+        fn report_telemetry_should_round_trip() {
+            let cmd = WsCommand::ReportTelemetry(PhoneTelemetry {
+                buffer_ms: 28.5,
+                jitter_ms: 2.3,
+                rtt_ms: Some(4.8),
+            });
+            let json = serde_json::to_string(&cmd).unwrap();
+            let parsed: WsCommand = serde_json::from_str(&json).unwrap();
+            assert!(matches!(
+                parsed,
+                WsCommand::ReportTelemetry(t)
+                    if (t.buffer_ms - 28.5).abs() < 0.01
+                    && (t.jitter_ms - 2.3).abs() < 0.01
+                    && t.rtt_ms == Some(4.8)
             ));
         }
     }

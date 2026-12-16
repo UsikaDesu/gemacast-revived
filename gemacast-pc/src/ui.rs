@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Vec2, pos2,
 };
-use gemacast_core::control::types::SyncedPhoneSettings;
+use gemacast_core::control::types::{PhoneTelemetry, SyncedPhoneSettings};
 use gemacast_core::domain::types::{AudioSource, DeviceId, TransportType};
 use gemacast_core::network::Ports;
 
@@ -62,6 +62,8 @@ pub struct ConnectedDeviceView {
     pub exclusive_mode: bool,
     /// Reported by the connected phone: `Some(false)` locks Exclusive Mode on PC.
     pub exclusive_supported: Option<bool>,
+    /// Live buffer latency, jitter, and RTT reported by the phone.
+    pub telemetry: Option<PhoneTelemetry>,
 }
 
 impl ConnectedDeviceView {
@@ -238,6 +240,7 @@ impl UiState {
                 match_pc_volume: false,
                 exclusive_mode: false,
                 exclusive_supported: None,
+                telemetry: None,
             },
         );
     }
@@ -245,6 +248,12 @@ impl UiState {
     pub fn apply_phone_settings(&mut self, device_id: &DeviceId, settings: SyncedPhoneSettings) {
         if let Some(dev) = self.connected_devices.get_mut(&device_id.0) {
             dev.apply_synced_settings(settings);
+        }
+    }
+
+    pub fn apply_phone_telemetry(&mut self, device_id: &DeviceId, telemetry: PhoneTelemetry) {
+        if let Some(dev) = self.connected_devices.get_mut(&device_id.0) {
+            dev.telemetry = Some(telemetry);
         }
     }
 
@@ -266,23 +275,60 @@ const BITRATE_PRESETS: &[(Option<i32>, &str)] = &[
     (Some(10_000), "Opus 10 kbps"),
 ];
 
-const BUFFER_PRESETS: &[(&str, &str)] = &[
-    ("auto", "Auto (Adaptif)"),
-    ("wired", "Wired (USB/ADB)"),
-    ("fast", "Fast (Low Latency)"),
-    ("balanced", "Balanced"),
-    ("stable", "Stable"),
-    ("resilient", "Resilient"),
-    ("nobuffer", "No Buffer"),
+const BUFFER_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "auto",
+        "Auto (Adaptif)",
+        "Menyesuaikan ukuran buffer secara otomatis mengikuti kondisi jaringan untuk latensi terendah yang tetap stabil (Direkomendasikan).",
+    ),
+    (
+        "wired",
+        "Wired (USB/ADB)",
+        "Buffer tetap 10 ms. Latensi sangat rendah, khusus untuk koneksi kabel USB Tethering atau USB ADB.",
+    ),
+    (
+        "fast",
+        "Fast (Low Latency)",
+        "Buffer tetap 30 ms. Latensi sangat rendah, cocok untuk Wi-Fi 5 GHz yang kuat dan stabil.",
+    ),
+    (
+        "balanced",
+        "Balanced",
+        "Buffer tetap 60 ms. Seimbang antara latensi rendah dan kestabilan untuk kebanyakan jaringan Wi-Fi.",
+    ),
+    (
+        "stable",
+        "Stable",
+        "Buffer tetap 120 ms. Memberi cadangan ekstra agar audio tidak putus-putus di Wi-Fi 2.4 GHz atau jaringan padat.",
+    ),
+    (
+        "resilient",
+        "Resilient",
+        "Buffer tetap 200 ms. Kestabilan maksimal untuk sinyal Wi-Fi lemah atau saat streaming dengan layar HP mati.",
+    ),
+    (
+        "nobuffer",
+        "No Buffer",
+        "Buffer 0 ms (tanpa penahanan). Memutar audio seketika saat paket tiba; sangat sensitif dan hanya cocok untuk koneksi sempurna.",
+    ),
 ];
 
 fn buffer_preset_label(id: &str) -> String {
-    for (key, label) in BUFFER_PRESETS {
+    for (key, label, _) in BUFFER_PRESETS {
         if *key == id {
             return (*label).to_string();
         }
     }
     id.to_string()
+}
+
+fn buffer_preset_description(id: &str) -> &'static str {
+    for (key, _, desc) in BUFFER_PRESETS {
+        if *key == id {
+            return desc;
+        }
+    }
+    "Mengatur ukuran penyangga (jitter buffer) audio di HP untuk menyeimbangkan delay dan kestabilan suara."
 }
 
 fn bitrate_label(bitrate: Option<i32>) -> String {
@@ -981,6 +1027,9 @@ fn render_devices_and_audio_tab(
                             });
                         });
 
+                        ui.add_space(8.0);
+                        render_phone_telemetry_strip(ui, dev.telemetry, t);
+
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Sumber Audio").size(12.0).color(t.muted));
@@ -1062,21 +1111,35 @@ fn render_devices_and_audio_tab(
 
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Buffer Preset").size(12.0).color(t.muted));
+                            ui.label(RichText::new("Buffer Preset").size(12.0).color(t.muted))
+                                .on_hover_text(
+                                    "Buffer menahan audio sejenak sebelum diputar agar suara tidak putus-putus.\nBuffer lebih besar = lebih stabil, namun delay sedikit lebih tinggi.",
+                                );
                             let mut next_preset: Option<String> = None;
-                            egui::ComboBox::from_id_salt(format!("buf_{}", dev.device_id.0))
-                                .selected_text(buffer_preset_label(&dev.buffer_preset))
-                                .width(155.0)
-                                .show_ui(ui, |ui| {
-                                    for (key, label) in BUFFER_PRESETS {
-                                        let selected = dev.buffer_preset == *key;
-                                        if ui.selectable_label(selected, *label).clicked()
-                                            && !selected
-                                        {
-                                            next_preset = Some((*key).to_string());
-                                        }
+                            let current_preset_desc = buffer_preset_description(&dev.buffer_preset);
+                            let combo_resp = egui::ComboBox::from_id_salt(format!(
+                                "buf_{}",
+                                dev.device_id.0
+                            ))
+                            .selected_text(buffer_preset_label(&dev.buffer_preset))
+                            .width(155.0)
+                            .show_ui(ui, |ui| {
+                                for (key, label, desc) in BUFFER_PRESETS {
+                                    let selected = dev.buffer_preset == *key;
+                                    if ui
+                                        .selectable_label(selected, *label)
+                                        .on_hover_text(*desc)
+                                        .clicked()
+                                        && !selected
+                                    {
+                                        next_preset = Some((*key).to_string());
                                     }
-                                });
+                                }
+                            });
+                            combo_resp.response.on_hover_text(format!(
+                                "{}\n\nArahkan kursor ke tiap opsi di dalam daftar untuk melihat fungsinya.",
+                                current_preset_desc
+                            ));
                             if let Some(preset) = next_preset {
                                 dev.buffer_preset = preset.clone();
                                 actions.push(UiAction::SyncPhoneSettings {
@@ -1149,7 +1212,7 @@ fn render_devices_and_audio_tab(
                                     egui::Checkbox::new(&mut exclusive_checked, exclusive_label),
                                 )
                                 .on_disabled_hover_text(
-                                    "HP ini tidak mendukung Exclusive Mode (AAudio Exclusive tidak tersedia pada perangkat ini).",
+                                    "HP ini tidak mendukung Exclusive Mode (mode audio eksklusif tidak tersedia pada perangkat ini).",
                                 )
                                 .on_hover_text(
                                     "Gunakan mode audio eksklusif latensi rendah pada perangkat Android yang mendukung.",
@@ -1273,7 +1336,7 @@ fn ensure_qr_cache<'a>(
     let needs_rebuild = cache.as_ref().is_none_or(|entry| entry.payload != payload);
     if needs_rebuild {
         let code =
-            qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::M)
+            qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::L)
                 .ok()?;
         let width = code.width();
         let modules = code
@@ -1311,7 +1374,7 @@ fn render_qr_code_widget(
             egui::StrokeKind::Inside,
         );
 
-        let quiet_zone = 12.0_f32;
+        let quiet_zone = 14.0_f32;
         let inner_size = (box_size - quiet_zone * 2.0).max(16.0);
         let module_px = inner_size / (qr.width as f32);
         let origin_x = rect.left() + quiet_zone;
@@ -1964,6 +2027,121 @@ fn empty_box(ui: &mut egui::Ui, t: &Theme, text: &str) {
         });
 }
 
+fn render_phone_telemetry_strip(ui: &mut egui::Ui, telemetry: Option<PhoneTelemetry>, t: &Theme) {
+    let amber = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+    let amber_soft = Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 30);
+
+    let (buf_val, buf_bg, buf_fg) = match telemetry {
+        Some(m) => {
+            let text = format!("{:.0} ms", m.buffer_ms);
+            if m.buffer_ms <= 50.0 {
+                (text, t.emerald_soft, t.emerald)
+            } else if m.buffer_ms <= 120.0 {
+                (text, amber_soft, amber)
+            } else {
+                (text, t.danger_soft, t.danger)
+            }
+        }
+        None => ("-- ms".to_string(), t.control_bg, t.subtle),
+    };
+
+    let (jitter_val, jitter_bg, jitter_fg) = match telemetry {
+        Some(m) => {
+            let text = format!("{:.1} ms", m.jitter_ms);
+            if m.jitter_ms <= 10.0 {
+                (text, t.emerald_soft, t.emerald)
+            } else if m.jitter_ms <= 30.0 {
+                (text, amber_soft, amber)
+            } else {
+                (text, t.danger_soft, t.danger)
+            }
+        }
+        None => ("-- ms".to_string(), t.control_bg, t.subtle),
+    };
+
+    let (rtt_val, rtt_bg, rtt_fg) = match telemetry.and_then(|m| m.rtt_ms) {
+        Some(rtt) => {
+            let text = if rtt < 10.0 {
+                format!("{rtt:.1} ms")
+            } else {
+                format!("{rtt:.0} ms")
+            };
+            if rtt <= 20.0 {
+                (text, t.emerald_soft, t.emerald)
+            } else if rtt <= 60.0 {
+                (text, amber_soft, amber)
+            } else {
+                (text, t.danger_soft, t.danger)
+            }
+        }
+        None => ("-- ms".to_string(), t.control_bg, t.subtle),
+    };
+
+    ui.horizontal_wrapped(|ui| {
+        metric_chip(
+            ui,
+            "Latensi Buffer",
+            &buf_val,
+            buf_bg,
+            buf_fg,
+            t,
+            "Kedalaman penyangga audio (jitter buffer) di HP saat ini. Nilai lebih rendah berarti delay lebih kecil.",
+        );
+        metric_chip(
+            ui,
+            "Jitter",
+            &jitter_val,
+            jitter_bg,
+            jitter_fg,
+            t,
+            "Variasi keterlambatan antar-paket audio di jaringan. Semakin rendah berarti koneksi semakin stabil.",
+        );
+        metric_chip(
+            ui,
+            "RTT",
+            &rtt_val,
+            rtt_bg,
+            rtt_fg,
+            t,
+            "Round-Trip Time: waktu tempuh pulang-pergi jaringan antara PC dan HP.",
+        );
+    });
+}
+
+fn metric_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    bg: Color32,
+    fg: Color32,
+    t: &Theme,
+    tooltip: &str,
+) {
+    let resp = egui::Frame::NONE
+        .fill(bg)
+        .stroke(stroke(
+            1.0,
+            Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 64),
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(RichText::new(label).size(11.0).color(t.muted));
+                ui.label(
+                    RichText::new(value)
+                        .monospace()
+                        .size(11.5)
+                        .strong()
+                        .color(fg),
+                );
+            });
+        })
+        .response;
+    resp.on_hover_text(tooltip);
+}
+
 fn subtle_pill(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) {
     egui::Frame::NONE
         .fill(bg)
@@ -2026,6 +2204,7 @@ mod tests {
             match_pc_volume: false,
             exclusive_mode: true,
             exclusive_supported: None,
+            telemetry: None,
         }
     }
 

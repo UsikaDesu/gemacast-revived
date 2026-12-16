@@ -72,6 +72,14 @@ pub trait TrayNotifier: Send + Sync {
     ) {
     }
 
+    /// Push live playback buffer latency, jitter, and network RTT reported by a connected phone.
+    fn notify_phone_telemetry(
+        &self,
+        _device_id: DeviceId,
+        _telemetry: gemacast_core::control::types::PhoneTelemetry,
+    ) {
+    }
+
     /// Notify the desktop control panel that PC output mode/target was changed remotely.
     fn notify_pc_config_updated(
         &self,

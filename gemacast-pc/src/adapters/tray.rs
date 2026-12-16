@@ -124,6 +124,17 @@ impl TrayNotifier for EventLoopTrayNotifier {
         });
     }
 
+    fn notify_phone_telemetry(
+        &self,
+        device_id: DeviceId,
+        telemetry: gemacast_core::control::types::PhoneTelemetry,
+    ) {
+        let _ = self.sender.send(TrayEvent::PhoneTelemetryUpdated {
+            device_id,
+            telemetry,
+        });
+    }
+
     fn notify_pc_config_updated(
         &self,
         mode: crate::auto_mute::PcOutputMode,

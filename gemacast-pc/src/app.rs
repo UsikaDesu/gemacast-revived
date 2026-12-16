@@ -569,6 +569,12 @@ impl GemacastDesktopApp {
             } => {
                 self.ui_state.apply_phone_settings(&device_id, settings);
             }
+            TrayEvent::PhoneTelemetryUpdated {
+                device_id,
+                telemetry,
+            } => {
+                self.ui_state.apply_phone_telemetry(&device_id, telemetry);
+            }
             TrayEvent::PcConfigUpdated {
                 mode,
                 target_device_id,
