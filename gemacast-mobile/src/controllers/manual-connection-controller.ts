@@ -82,20 +82,28 @@ export class ManualConnectionController {
   }
 
   private async connectReachableAddress(address: string, displayName?: string): Promise<boolean> {
-    const manualStreamer = {
+    const currentState = useAppStore.getState();
+    const existingStreamer = currentState.discoveredStreamers.find(
+      (streamer) => streamer.addr.split(':')[0] === address,
+    );
+    const targetStreamer = existingStreamer ?? {
       deviceId: `manual-${address}`,
       deviceName: displayName ?? `Manual: ${address}`,
       addr: `${address}:${Ports.DISCOVERY}`,
       isOffline: false,
     };
-    const previousStreamer = useAppStore.getState().connectedStreamer;
-    const result = await connectionController.connect(manualStreamer);
+    const previousStreamer = currentState.connectedStreamer;
+    const result = await connectionController.connect(targetStreamer);
     if (result.ok) {
-      const state = useAppStore.getState();
-      const withoutDuplicate = state.discoveredStreamers.filter(
-        (streamer) => streamer.deviceId !== manualStreamer.deviceId,
-      );
-      state.setDiscoveredStreamers([manualStreamer, ...withoutDuplicate]);
+      if (!existingStreamer) {
+        const state = useAppStore.getState();
+        const withoutDuplicate = state.discoveredStreamers.filter(
+          (streamer) =>
+            streamer.deviceId !== targetStreamer.deviceId &&
+            streamer.addr.split(':')[0] !== address,
+        );
+        state.setDiscoveredStreamers([targetStreamer, ...withoutDuplicate]);
+      }
       return true;
     }
 

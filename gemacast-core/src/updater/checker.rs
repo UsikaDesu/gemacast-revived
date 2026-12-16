@@ -37,7 +37,12 @@ impl UpdateChecker {
 
         tracing::info!("Checking for updates (current: v{installed_version})...");
 
-        let manifest = self.fetch_latest_manifest().await?;
+        let Some(manifest) = self.fetch_latest_manifest().await? else {
+            tracing::info!(
+                "No published release manifest found yet (HTTP 404); treating as up to date"
+            );
+            return Ok(None);
+        };
         let update = manifest.newer_release_for(&installed_version, platform_key)?;
 
         if let Some(update) = &update {
@@ -49,19 +54,28 @@ impl UpdateChecker {
         Ok(update)
     }
 
-    async fn fetch_latest_manifest(&self) -> Result<ReleaseManifest, UpdaterError> {
-        let manifest_json = self.retry_policy.run(|| self.fetch_manifest_json()).await?;
+    async fn fetch_latest_manifest(&self) -> Result<Option<ReleaseManifest>, UpdaterError> {
+        let Some(manifest_json) = self.retry_policy.run(|| self.fetch_manifest_json()).await?
+        else {
+            return Ok(None);
+        };
 
-        ReleaseManifest::from_json(&manifest_json)
+        ReleaseManifest::from_json(&manifest_json).map(Some)
     }
 
-    async fn fetch_manifest_json(&self) -> Result<String, UpdaterError> {
+    async fn fetch_manifest_json(&self) -> Result<Option<String>, UpdaterError> {
         let response = self
             .http_client
             .get(&self.manifest_url)
             .send()
             .await
-            .map_err(UpdaterError::ManifestRequestFailed)?
+            .map_err(UpdaterError::ManifestRequestFailed)?;
+
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+
+        let response = response
             .error_for_status()
             .map_err(|error| match error.status() {
                 Some(status) => UpdaterError::ManifestHttpStatus {
@@ -74,6 +88,7 @@ impl UpdateChecker {
         response
             .text()
             .await
+            .map(Some)
             .map_err(UpdaterError::ManifestBodyReadFailed)
     }
 }

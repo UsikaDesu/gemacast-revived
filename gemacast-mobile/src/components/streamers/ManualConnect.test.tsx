@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'bun:test';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { useAppStore } from '../../stores/app-store';
 import { Status } from '../../core/types';
+import { setupInvokeMock } from '../../__tests__/setup';
 import { manualConnectionController } from '../../controllers/manual-connection-controller';
 import { ManualConnect } from './ManualConnect';
 
@@ -42,6 +43,64 @@ describe('ManualConnect', () => {
     });
 
     expect(manualConnectionController.parseQrPayload('https://example.com')).toBeNull();
+  });
+
+  it('reuses an already-discovered PC profile when scanning QR instead of duplicating it', async () => {
+    setupInvokeMock({
+      probe_streamer: undefined,
+      connect_to_streamer: undefined,
+      establish_websocket: undefined,
+      get_audio_sources: {
+        sources: [{ type: 'desktop' }],
+        capabilities: { supportsProcessCapture: true, supportsVolumeSync: true },
+      },
+      get_process_list: [],
+      sync_phone_settings: undefined,
+      start_audio_playback: undefined,
+    });
+
+    const discovered = {
+      deviceId: 'real-pc-id',
+      deviceName: 'Usika',
+      addr: '192.168.1.4:23555',
+      isOffline: false,
+    };
+    useAppStore.getState().setDiscoveredStreamers([discovered]);
+
+    const ok = await manualConnectionController.connectFromQrPayload(
+      'gemacast://connect?ips=192.168.1.4&name=Usika',
+    );
+    expect(ok).toBe(true);
+
+    const state = useAppStore.getState();
+    expect(state.discoveredStreamers).toHaveLength(1);
+    expect(state.discoveredStreamers[0].deviceId).toBe('real-pc-id');
+    expect(state.connectedStreamer?.deviceId).toBe('real-pc-id');
+  });
+
+  it('does not add a duplicate card when discovery arrives after QR manual connect', () => {
+    const manual = {
+      deviceId: 'manual-192.168.1.4',
+      deviceName: 'Usika',
+      addr: '192.168.1.4:23555',
+      isOffline: false,
+    };
+    useAppStore.getState().patch({
+      discoveredStreamers: [manual],
+      connectedStreamer: manual,
+      status: Status.Connected,
+    });
+
+    useAppStore.getState().updateDiscoveredStreamer({
+      deviceId: 'real-pc-id',
+      deviceName: 'Usika PC',
+      addr: '192.168.1.4:23555',
+      isOffline: false,
+    });
+
+    const state = useAppStore.getState();
+    expect(state.discoveredStreamers).toHaveLength(1);
+    expect(state.discoveredStreamers[0].deviceName).toBe('Usika PC');
   });
 
   it('renders input and connect button when expanded', () => {

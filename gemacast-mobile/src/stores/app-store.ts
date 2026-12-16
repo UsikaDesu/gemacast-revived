@@ -138,9 +138,28 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     } else {
       rememberPcName(streamer.deviceId, streamer.deviceName);
+      const incomingIp = streamer.addr.split(':')[0];
+      const manualIndex = list.findIndex(
+        (s) => s.deviceId.startsWith('manual-') && s.addr.split(':')[0] === incomingIp,
+      );
 
       if (index >= 0) {
         list[index] = streamer;
+        if (manualIndex >= 0 && manualIndex !== index) {
+          if (connectedStreamer?.deviceId !== list[manualIndex].deviceId) {
+            list.splice(manualIndex, 1);
+          }
+        }
+      } else if (manualIndex >= 0) {
+        if (connectedStreamer?.deviceId === list[manualIndex].deviceId) {
+          // Currently connected via the manual/QR entry for this IP — update its name
+          // in place instead of showing a duplicate card for the same PC.
+          const updatedManual = { ...list[manualIndex], deviceName: streamer.deviceName };
+          list[manualIndex] = updatedManual;
+          connectedStreamer = updatedManual;
+        } else {
+          list[manualIndex] = streamer;
+        }
       } else {
         list.push(streamer);
       }
