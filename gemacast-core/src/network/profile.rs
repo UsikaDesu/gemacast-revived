@@ -91,7 +91,13 @@ fn classify_connected_networks(
 /// Detect the current OS network profile category (`Public`, `Private`, `Domain`, or `Unknown`).
 #[cfg(target_os = "windows")]
 pub fn detect_network_profile() -> NetworkProfileInfo {
-    unsafe { detect_windows_network_profile() }.unwrap_or_default()
+    // Run the COM query on a dedicated worker thread so we never initialize
+    // COINIT_MULTITHREADED on the caller's thread (winit/eframe's main UI thread
+    // requires STA via OleInitialize and panics with RPC_E_CHANGED_MODE if MTA
+    // was initialized first).
+    std::thread::spawn(|| unsafe { detect_windows_network_profile() }.unwrap_or_default())
+        .join()
+        .unwrap_or_default()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -108,11 +114,23 @@ unsafe fn detect_windows_network_profile() -> Result<NetworkProfileInfo, windows
             NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED, NLM_NETWORK_CATEGORY_PRIVATE,
             NLM_NETWORK_CATEGORY_PUBLIC, NetworkListManager,
         },
-        System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+        System::Com::{
+            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        },
     };
 
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let com_initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let _com_guard = ComGuard(com_initialized);
 
         let manager: INetworkListManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
         let enumerator = manager.GetNetworks(NLM_ENUM_NETWORK_CONNECTED)?;
