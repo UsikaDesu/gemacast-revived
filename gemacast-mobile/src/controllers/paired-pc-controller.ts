@@ -34,7 +34,9 @@ export function usePairedPcController() {
       .getPairedPcIds()
       .then((ids) => {
         if (!active) return;
-        setPairedPcIds([...new Set(ids)]);
+        const uniqueIds = [...new Set(ids)];
+        setPairedPcIds(uniqueIds);
+        useAppStore.getState().setPairedPcIds(uniqueIds);
         setRememberedNames(loadPcNames());
       })
       .catch((error) => {
@@ -74,7 +76,11 @@ export function usePairedPcController() {
         saveLastMode(null);
         useAppStore.getState().patch({ lastConnectedStreamer: null, lastConnectedMode: null });
       }
-      setPairedPcIds((ids) => ids.filter((id) => id !== pc.deviceId));
+      setPairedPcIds((ids) => {
+        const next = ids.filter((id) => id !== pc.deviceId);
+        useAppStore.getState().setPairedPcIds(next);
+        return next;
+      });
       useToastStore.getState().show('success', `Forgot ${pc.deviceName}`);
     } catch (error) {
       useToastStore.getState().show('error', `Could not forget ${pc.deviceName}`, String(error));

@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 use gemacast_core::control::types::{PhoneTelemetry, SyncedPhoneSettings};
 use gemacast_core::domain::types::{AudioSource, DeviceId, TransportType};
-use gemacast_core::network::Ports;
+use gemacast_core::network::{NetworkProfileCategory, Ports};
 
 use crate::auto_mute::{PcOutputMode, find_preferred_virtual_output};
 use crate::events::PanelSnapshot;
@@ -172,6 +172,7 @@ pub struct UiState {
     pub banner: Option<(String, bool)>,
     pub logo_texture: Option<egui::TextureHandle>,
     pub qr_cache: Option<CachedQrCode>,
+    pub public_network_approved: bool,
 }
 
 impl UiState {
@@ -203,6 +204,7 @@ impl UiState {
             banner: None,
             logo_texture: None,
             qr_cache: None,
+            public_network_approved: false,
         }
     }
 
@@ -701,6 +703,10 @@ fn render_hero_card(
         ui.set_width(ui.available_width());
 
         // ── Row 1: Glowing Status Header + Primary Action Button ────────────
+        let amber = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+        let amber_soft = Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 30);
+        let is_public_net = state.snapshot.network_profile.is_public();
+
         ui.horizontal(|ui| {
             if state.is_broadcasting {
                 draw_status_dot(ui, t.emerald, true);
@@ -709,6 +715,14 @@ fn render_hero_card(
                         .size(12.5)
                         .strong()
                         .color(t.emerald),
+                );
+            } else if is_public_net && !state.public_network_approved {
+                draw_status_dot(ui, amber, true);
+                ui.label(
+                    RichText::new("Dijeda (Jaringan Publik)")
+                        .size(12.5)
+                        .strong()
+                        .color(amber),
                 );
             } else {
                 draw_status_dot(ui, t.danger, false);
@@ -753,6 +767,8 @@ fn render_hero_card(
         // ── Row 2: Title + Clean Inline Metadata ────────────────────────────
         let headline = if state.is_broadcasting {
             "Siap menerima koneksi Android (Wi-Fi, USB, ADB)"
+        } else if is_public_net && !state.public_network_approved {
+            "Siaran dijeda otomatis karena jaringan bertipe Publik"
         } else {
             "Siaran dihentikan, perangkat tidak dapat terhubung"
         };
@@ -781,6 +797,7 @@ fn render_hero_card(
             ui.label(RichText::new("Fingerprint:").size(12.0).color(t.muted));
             ui.label(RichText::new(short_fp).monospace().size(12.0).color(t.ink));
 
+            let mut copied_fp = false;
             if !fp.is_empty()
                 && ui
                     .add(
@@ -788,15 +805,106 @@ fn render_hero_card(
                             .wrap_mode(egui::TextWrapMode::Extend)
                             .min_size(Vec2::new(0.0, 22.0))
                             .fill(t.control_bg)
-                            .stroke(stroke(1.0, Color32::TRANSPARENT))
+                            .stroke(stroke(1.0, t.border_control))
                             .corner_radius(CornerRadius::same(6)),
                     )
                     .clicked()
             {
                 ctx.copy_text(fp.clone());
+                copied_fp = true;
+            }
+
+            let profile = &state.snapshot.network_profile;
+            if profile.category != NetworkProfileCategory::Unknown {
+                ui.add_space(6.0);
+                ui.label(RichText::new("·").size(12.0).color(t.subtle));
+                ui.add_space(6.0);
+                let net_suffix = profile
+                    .name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!(" ({n})"))
+                    .unwrap_or_default();
+                let (pill_text, pill_bg, pill_fg, pill_tip) = match profile.category {
+                    NetworkProfileCategory::Private => (
+                        format!("Jaringan Pribadi{net_suffix}"),
+                        t.emerald_soft,
+                        t.emerald,
+                        "Profil jaringan Windows bertipe Private (aman untuk streaming LAN).",
+                    ),
+                    NetworkProfileCategory::Domain => (
+                        format!("Jaringan Domain{net_suffix}"),
+                        t.info_soft,
+                        t.info,
+                        "Profil jaringan Windows bertipe Domain.",
+                    ),
+                    NetworkProfileCategory::Public => (
+                        format!("Jaringan Publik{net_suffix}"),
+                        amber_soft,
+                        amber,
+                        "Profil jaringan Windows bertipe Public. Audio UDP di Wi-Fi tidak terenkripsi; siaran hanya menyala atas izin manual kamu.",
+                    ),
+                    NetworkProfileCategory::Unknown => unreachable!(),
+                };
+                egui::Frame::NONE
+                    .fill(pill_bg)
+                    .stroke(stroke(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(pill_fg.r(), pill_fg.g(), pill_fg.b(), 70),
+                    ))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(pill_text).size(11.0).strong().color(pill_fg));
+                    })
+                    .response
+                    .on_hover_text(pill_tip);
+            }
+
+            if copied_fp {
                 state.set_banner("Fingerprint sertifikat PC disalin.", false);
             }
         });
+
+        if is_public_net {
+            ui.add_space(10.0);
+            let net_name = state
+                .snapshot
+                .network_profile
+                .name
+                .as_deref()
+                .unwrap_or("Wi-Fi Publik");
+            egui::Frame::NONE
+                .fill(amber_soft)
+                .stroke(stroke(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(amber.r(), amber.g(), amber.b(), 95),
+                ))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let warning_text = if state.is_broadcasting {
+                            format!(
+                                "Siaran berjalan atas izin manual di jaringan Publik ({net_name}). Audio UDP di Wi-Fi tidak terenkripsi."
+                            )
+                        } else {
+                            format!(
+                                "Jaringan Publik terdeteksi ({net_name}). Disarankan memakai USB Tethering/ADB, atau ubah profil Wi-Fi rumah ke Private di Windows Settings."
+                            )
+                        };
+                        ui.label(RichText::new(warning_text).size(11.5).color(t.ink));
+                        if !state.is_broadcasting {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary_button(ui, "Izinkan & Mulai", t).clicked() {
+                                    actions.push(UiAction::ToggleBroadcast);
+                                }
+                            });
+                        }
+                    });
+                });
+        }
 
         // ── Row 3: Full-Width Aligned Audio Output Controls ─────────────────
         ui.add_space(12.0);

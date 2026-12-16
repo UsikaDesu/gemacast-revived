@@ -15,6 +15,7 @@ const DISCOVERY_VISIBLE_STATUSES = [
 
 export function useStreamerListController() {
   const streamers = useAppStore((state) => state.discoveredStreamers);
+  const pairedPcIds = useAppStore((state) => state.pairedPcIds);
   const status = useAppStore((state) => state.status);
   const connectedStreamer = useAppStore((state) => state.connectedStreamer);
   const connectingStreamerId = useAppStore((state) => state.connectingStreamerId);
@@ -23,6 +24,10 @@ export function useStreamerListController() {
   const processList = useAppStore((state) => state.processList);
   const streamerCapabilities = useAppStore((state) => state.streamerCapabilities);
   const currentAudioSource = useAppStore((state) => state.currentAudioSource);
+
+  const pairedSet = new Set(pairedPcIds);
+  const knownStreamers = streamers.filter((s) => pairedSet.has(s.deviceId));
+  const unknownStreamers = streamers.filter((s) => !pairedSet.has(s.deviceId));
 
   const toggleConnection = async (
     streamer: DiscoveredStreamer,
@@ -54,6 +59,8 @@ export function useStreamerListController() {
 
   return {
     streamers,
+    knownStreamers,
+    unknownStreamers,
     status,
     connectedStreamer,
     connectingStreamerId,

@@ -111,4 +111,28 @@ describe('StreamerList', () => {
     expect(scroller?.className).toContain('hide-scrollbar');
     expect(scroller?.className).not.toContain('custom-scrollbar');
   });
+
+  it('separates paired PCs into Known Devices and others into Unknown Devices', () => {
+    useAppStore.getState().setStatus(Status.Listening);
+    useAppStore.getState().setPairedPcIds(['pc-known']);
+    useAppStore.getState().setDiscoveredStreamers([
+      { deviceId: 'pc-known', deviceName: 'Usika PC', addr: '192.168.1.4:23555', isOffline: false },
+      {
+        deviceId: 'pc-stranger',
+        deviceName: 'Other Laptop',
+        addr: '192.168.1.99:23555',
+        isOffline: false,
+      },
+    ]);
+    render(<StreamerList />);
+
+    expect(screen.getByText('Known Devices')).toBeTruthy();
+    expect(screen.getByText('Unknown Devices')).toBeTruthy();
+    const knownList = screen.getByLabelText('Known devices');
+    const unknownList = screen.getByLabelText('Unknown devices');
+    expect(knownList.textContent).toContain('Usika PC');
+    expect(knownList.textContent).not.toContain('Other Laptop');
+    expect(unknownList.textContent).toContain('Other Laptop');
+    expect(unknownList.textContent).not.toContain('Usika PC');
+  });
 });

@@ -3,13 +3,7 @@ import { useToastStore } from '../stores/toast-store';
 import { tauriBridge } from '../core/tauri-bridge';
 import { GemaCastError } from '../core/error';
 import { getPresetConfig } from '../core/presets';
-import {
-  loadLastMode,
-  loadLastStreamer,
-  rememberPcName,
-  saveLastMode,
-  saveLastStreamer,
-} from '../core/persistence';
+import { rememberPcName, saveLastMode, saveLastStreamer } from '../core/persistence';
 import { ConnectionMode, Status } from '../core/types';
 import type { AudioSource, DiscoveredStreamer, Result } from '../core/types';
 import { ok, err } from '../core/types';
@@ -146,6 +140,11 @@ export class ConnectionController {
           console.warn('Failed to re-apply audio gain:', e);
         });
       }
+
+      tauriBridge
+        .getPairedPcIds()
+        .then((ids) => store.getState().setPairedPcIds(ids))
+        .catch(() => {});
 
       return ok(true);
     } catch (e) {
@@ -293,16 +292,16 @@ export class ConnectionController {
     if (!state.settings.autoReconnect) return;
     if (state.status !== Status.Listening && state.status !== Status.Idle) return;
 
-    const streamer = loadLastStreamer();
-    const mode = loadLastMode();
+    // Only auto-reconnect when an active in-session connection dropped unexpectedly;
+    // never auto-connect on cold app open or after an explicit manual disconnect.
+    const streamer = state.lastConnectedStreamer;
+    const mode = state.lastConnectedMode;
     if (!streamer || !mode) return;
 
     const modes = await tauriBridge.getConnectionStatus().catch(() => state.availableModes);
     if (!modes[mode]) return;
 
     store.getState().patch({
-      lastConnectedStreamer: streamer,
-      lastConnectedMode: mode,
       isSuspended: false,
     });
 
@@ -351,6 +350,7 @@ export class ConnectionController {
 
   async linkRecovered(deviceRegistered: boolean | null) {
     const state = store.getState();
+    if (!state.settings.autoReconnect) return;
     if (state.status === Status.Connected || state.status === Status.Connecting) return;
 
     const streamer = state.lastConnectedStreamer;

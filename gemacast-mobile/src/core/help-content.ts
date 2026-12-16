@@ -19,7 +19,7 @@ export const HELP_CONTENT: Record<string, { title: string; body: string }> = {
   },
   'auto-reconnect': {
     title: 'Auto Reconnect',
-    body: 'When you open the app again, it connects to the last PC you used, on the same connection mode. If you are on a different mode, it switches for you.\n\nIf the connection drops while you are in the app, it reconnects by itself.\n\nIt will not reconnect if:\n• You disconnected it yourself\n• The PC disconnected you from its system tray\n• That connection mode is not available — cable unplugged, or Wi-Fi off',
+    body: 'If an active stream drops unexpectedly, the app reconnects automatically once the PC is reachable again.\n\nOpening the app fresh will not auto-connect to previously used PCs — tap a PC from Known Devices to start streaming.\n\nIt will not reconnect if:\n• You disconnected it yourself\n• The PC disconnected you from its control panel or tray\n• That connection mode is not available — cable unplugged, or Wi-Fi off',
   },
   'connection-mode': {
     title: 'Connection Mode',

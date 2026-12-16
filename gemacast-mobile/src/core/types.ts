@@ -153,6 +153,7 @@ export type AppState = {
   deviceInfo: DeviceInfo;
   status: Status;
   discoveredStreamers: DiscoveredStreamer[];
+  pairedPcIds: string[];
   connectedStreamer: DiscoveredStreamer | null;
   connectingStreamerId: string | null;
   lastConnectedStreamer: DiscoveredStreamer | null;

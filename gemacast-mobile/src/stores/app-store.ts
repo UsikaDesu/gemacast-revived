@@ -14,13 +14,7 @@ import type {
 } from '../core/types';
 import { Status, ConnectionMode } from '../core/types';
 import { GemaCastError } from '../core/error';
-import {
-  loadLastMode,
-  loadLastStreamer,
-  loadSettings,
-  rememberPcName,
-  saveSettings,
-} from '../core/persistence';
+import { loadSettings, rememberPcName, saveSettings } from '../core/persistence';
 import { useToastStore } from './toast-store';
 
 const EMPTY_METRICS: Metrics = { bufferMs: null, networkRttMs: null, jitterMs: null };
@@ -30,10 +24,11 @@ function createInitialState(deviceInfo: DeviceInfo): AppState {
     deviceInfo,
     status: Status.Idle,
     discoveredStreamers: [],
+    pairedPcIds: [],
     connectedStreamer: null,
     connectingStreamerId: null,
-    lastConnectedStreamer: loadLastStreamer(),
-    lastConnectedMode: loadLastMode(),
+    lastConnectedStreamer: null,
+    lastConnectedMode: null,
     error: null,
     connectionHealth: 'ok',
     isNetworkAvailable: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -63,6 +58,7 @@ type AppActions = {
   setNetworkAvailable: (available: boolean) => void;
 
   setDiscoveredStreamers: (streamers: DiscoveredStreamer[]) => void;
+  setPairedPcIds: (ids: string[]) => void;
   updateDiscoveredStreamer: (streamer: DiscoveredStreamer) => DiscoveredStreamer | null;
 
   setConnectedStreamer: (streamer: DiscoveredStreamer | null) => void;
@@ -113,6 +109,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setNetworkAvailable: (available) => set({ isNetworkAvailable: available }),
 
   setDiscoveredStreamers: (streamers) => set({ discoveredStreamers: streamers }),
+  setPairedPcIds: (ids) => set({ pairedPcIds: [...new Set(ids)] }),
 
   updateDiscoveredStreamer: (streamer) => {
     const state = get();

@@ -12,6 +12,7 @@ use eframe::egui;
 use gemacast_core::adapters::output_volume::OutputDeviceInfo;
 use gemacast_core::control::types::{PhoneTelemetry, SyncedPhoneSettings};
 use gemacast_core::domain::types::{AudioSource, DeviceId, ProcessInfo, TransportType};
+use gemacast_core::network::NetworkProfileInfo;
 
 use crate::auto_mute::{OutputRoutingStatus, PcOutputMode};
 use crate::trusted_devices::TrustedDevice;
@@ -38,6 +39,7 @@ pub struct PanelSnapshot {
     pub processes: Vec<ProcessInfo>,
     pub trusted_devices: Vec<TrustedDevice>,
     pub network_interfaces: Vec<NetworkInterfaceInfo>,
+    pub network_profile: NetworkProfileInfo,
 }
 
 /// Thread-safe sender that pushes [`TrayEvent`]s to the `eframe` UI and triggers a repaint.
@@ -131,6 +133,7 @@ impl UiEventSender {
                 | TrayEvent::MenuClicked(_)
                 | TrayEvent::ConnectionApproval { .. }
                 | TrayEvent::ConnectionApprovalResult { .. }
+                | TrayEvent::PublicNetworkApprovalResult { .. }
                 | TrayEvent::DiscoveredDevice { .. }
                 | TrayEvent::DeviceLost { .. }
                 | TrayEvent::UpdateReady { .. }
@@ -178,6 +181,8 @@ pub enum TrayEvent {
         response_tx: tokio::sync::oneshot::Sender<bool>,
         approved: bool,
     },
+    /// User answered the explicit Public Wi-Fi safety confirmation dialog.
+    PublicNetworkApprovalResult { network_key: String, approved: bool },
     /// A new version has been downloaded and is ready to install.
     UpdateReady {
         version: String,

@@ -87,6 +87,7 @@ impl CommandHandler {
             processes,
             trusted_devices: self.trusted_devices.list(),
             network_interfaces: collect_local_ipv4_interfaces(),
+            network_profile: gemacast_core::network::detect_network_profile(),
         };
         self.tray.notify_panel_snapshot(snapshot);
     }
@@ -534,6 +535,7 @@ impl CommandHandler {
                 processes,
                 trusted_devices: trusted_devices.list(),
                 network_interfaces: collect_local_ipv4_interfaces(),
+                network_profile: gemacast_core::network::detect_network_profile(),
             });
             tray.notify_vbcable_installing(false);
         });

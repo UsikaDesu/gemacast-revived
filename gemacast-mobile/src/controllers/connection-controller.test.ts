@@ -292,11 +292,30 @@ describe('reconnectOnAppOpen', () => {
     expect(useAppStore.getState().lastConnectedStreamer).toBeNull();
   });
 
-  it('reconnects to the saved PC after an explicit disconnect and reopen', async () => {
+  it('does not auto-reconnect on cold reopen after an explicit disconnect', async () => {
     const streamer = makeDiscoveredStreamer({ deviceId: 'pc-1' });
     mockBridge(ALL_MODES);
     await connectThenDisconnect(streamer);
     expect(useAppStore.getState().lastConnectedStreamer).toBeNull();
+
+    mockBridge(ALL_MODES);
+    await reconnectOnAppOpen();
+
+    expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(false);
+    expect(useAppStore.getState().status).toBe(Status.Listening);
+  });
+
+  it('reconnects when an active in-session connection dropped unexpectedly', async () => {
+    const streamer = makeDiscoveredStreamer({ deviceId: 'pc-1' });
+    mockBridge(ALL_MODES);
+    useAppStore.getState().setDiscoveredStreamers([streamer]);
+    await connectToStreamer(streamer);
+    // Simulate unexpected disconnect (retaining in-session lastConnectedStreamer)
+    useAppStore.getState().patch({
+      connectedStreamer: null,
+      status: Status.Listening,
+      isSuspended: true,
+    });
 
     mockBridge(ALL_MODES);
     await reconnectOnAppOpen();
@@ -308,7 +327,12 @@ describe('reconnectOnAppOpen', () => {
   it('does not reconnect when the saved mode is unavailable', async () => {
     const streamer = makeDiscoveredStreamer({ deviceId: 'pc-1' });
     mockBridge(ALL_MODES);
-    await connectThenDisconnect(streamer);
+    useAppStore.getState().patch({
+      lastConnectedStreamer: streamer,
+      lastConnectedMode: ConnectionMode.Wifi,
+      status: Status.Listening,
+      isSuspended: true,
+    });
 
     mockBridge({ wifi: false, usb: true, adb: true });
     await reconnectOnAppOpen();
@@ -317,12 +341,16 @@ describe('reconnectOnAppOpen', () => {
     expect(useAppStore.getState().status).toBe(Status.Listening);
   });
 
-  it('switches to the saved mode instead of connecting on the wrong one', async () => {
+  it('switches to the interrupted session mode instead of connecting on the wrong one', async () => {
     const streamer = makeDiscoveredStreamer({ deviceId: 'pc-1' });
     mockBridge(ALL_MODES);
-    useAppStore.getState().updateSettings({ mode: ConnectionMode.Adb });
-    await connectThenDisconnect(streamer);
     useAppStore.getState().updateSettings({ mode: ConnectionMode.Wifi });
+    useAppStore.getState().patch({
+      lastConnectedStreamer: streamer,
+      lastConnectedMode: ConnectionMode.Adb,
+      status: Status.Listening,
+      isSuspended: true,
+    });
 
     mockBridge(ALL_MODES);
     await reconnectOnAppOpen();
@@ -335,14 +363,18 @@ describe('reconnectOnAppOpen', () => {
   it('does nothing when the toggle is off', async () => {
     const streamer = makeDiscoveredStreamer({ deviceId: 'pc-1' });
     mockBridge(ALL_MODES);
-    await connectThenDisconnect(streamer);
+    useAppStore.getState().patch({
+      lastConnectedStreamer: streamer,
+      lastConnectedMode: ConnectionMode.Wifi,
+      status: Status.Listening,
+      isSuspended: true,
+    });
     useAppStore.getState().updateSettings({ autoReconnect: false });
 
     mockBridge(ALL_MODES);
     await reconnectOnAppOpen();
 
     expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(false);
-    expect(useAppStore.getState().lastConnectedStreamer).toBeNull();
   });
 
   it('does nothing while a session is live', async () => {

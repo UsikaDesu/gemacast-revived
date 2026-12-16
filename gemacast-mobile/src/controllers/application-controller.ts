@@ -19,7 +19,7 @@ export class ApplicationController {
     const deviceInfo = await this.loadDeviceInfo();
     useAppStore.getState().init(deviceInfo);
 
-    const [modes, exclusiveSupported] = await Promise.all([
+    const [modes, exclusiveSupported, pairedPcIds] = await Promise.all([
       tauriBridge.getConnectionStatus().catch((error) => {
         console.warn('Failed to fetch initial connection status:', error);
         return useAppStore.getState().availableModes;
@@ -28,11 +28,15 @@ export class ApplicationController {
         console.warn('Failed to probe exclusive mode support:', error);
         return true;
       }),
+      tauriBridge.getPairedPcIds().catch((error) => {
+        console.warn('Failed to fetch paired PC IDs:', error);
+        return [] as string[];
+      }),
     ]);
     useAppStore.getState().setAvailableModes(modes);
     useAppStore.getState().setExclusiveSupported(exclusiveSupported);
+    useAppStore.getState().setPairedPcIds(pairedPcIds);
     settingsController.setTheme(useAppStore.getState().settings.theme);
-    await connectionController.reconnectOnAppOpen().catch(console.warn);
   }
 
   start(): () => void {

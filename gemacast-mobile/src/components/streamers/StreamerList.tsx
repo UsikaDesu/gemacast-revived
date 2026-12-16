@@ -1,4 +1,4 @@
-import { Status } from '../../core/types';
+import { Status, type DiscoveredStreamer } from '../../core/types';
 import { useStreamerListController } from '../../controllers';
 import { usePullToRefresh } from '../../hooks/use-pull-to-refresh';
 import { StreamerCard } from './StreamerCard';
@@ -19,6 +19,36 @@ export function StreamerList() {
     threshold: PULL_THRESHOLD,
   });
 
+  const renderCard = (streamer: DiscoveredStreamer) => {
+    const isConnected = controller.connectedStreamer?.deviceId === streamer.deviceId;
+    const isConnecting =
+      controller.status === Status.Connecting &&
+      controller.connectingStreamerId === streamer.deviceId;
+    const isPlaying =
+      isConnected &&
+      (controller.status === Status.Playing || controller.status === Status.Connected);
+
+    return (
+      <StreamerCard
+        key={streamer.deviceId}
+        streamer={streamer}
+        isConnected={isConnected}
+        isConnecting={isConnecting}
+        isPlaying={isPlaying}
+        isLoading={controller.isLoading && (isConnected || isConnecting)}
+        isDisabled={controller.isLoading || controller.status === Status.Connecting}
+        audioSources={isConnected ? controller.audioSources : []}
+        processList={isConnected ? controller.processList : []}
+        streamerCapabilities={isConnected ? controller.streamerCapabilities : null}
+        currentSource={isConnected ? controller.currentAudioSource : { type: 'desktop' }}
+        onToggle={() => void controller.toggleConnection(streamer, isConnected)}
+        onPlayPause={() => void controller.togglePlayback()}
+        onSourceChange={(source) => void controller.changeAudioSource(source)}
+        onRefreshProcesses={() => controller.refreshProcessList(streamer)}
+      />
+    );
+  };
+
   return (
     <section className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
       <PullToRefreshIndicator pull={pull} refreshing={refreshing} threshold={PULL_THRESHOLD} />
@@ -35,37 +65,39 @@ export function StreamerList() {
         >
           {controller.isEmpty && <EmptyState />}
 
-          <ul className="flex flex-col gap-2 pb-2 min-h-80" aria-label="Discovered streamers">
-            {controller.streamers.map((streamer) => {
-              const isConnected = controller.connectedStreamer?.deviceId === streamer.deviceId;
-              const isConnecting =
-                controller.status === Status.Connecting &&
-                controller.connectingStreamerId === streamer.deviceId;
-              const isPlaying =
-                isConnected &&
-                (controller.status === Status.Playing || controller.status === Status.Connected);
+          <div className="flex flex-col gap-4 pb-2 min-h-80" aria-label="Discovered streamers">
+            {controller.knownStreamers.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Known Devices
+                  </span>
+                  <span className="text-[11px] text-muted-foreground/80">
+                    {controller.knownStreamers.length}
+                  </span>
+                </div>
+                <ul className="flex flex-col gap-2" aria-label="Known devices">
+                  {controller.knownStreamers.map(renderCard)}
+                </ul>
+              </div>
+            )}
 
-              return (
-                <StreamerCard
-                  key={streamer.deviceId}
-                  streamer={streamer}
-                  isConnected={isConnected}
-                  isConnecting={isConnecting}
-                  isPlaying={isPlaying}
-                  isLoading={controller.isLoading && (isConnected || isConnecting)}
-                  isDisabled={controller.isLoading || controller.status === Status.Connecting}
-                  audioSources={isConnected ? controller.audioSources : []}
-                  processList={isConnected ? controller.processList : []}
-                  streamerCapabilities={isConnected ? controller.streamerCapabilities : null}
-                  currentSource={isConnected ? controller.currentAudioSource : { type: 'desktop' }}
-                  onToggle={() => void controller.toggleConnection(streamer, isConnected)}
-                  onPlayPause={() => void controller.togglePlayback()}
-                  onSourceChange={(source) => void controller.changeAudioSource(source)}
-                  onRefreshProcesses={() => controller.refreshProcessList(streamer)}
-                />
-              );
-            })}
-          </ul>
+            {controller.unknownStreamers.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Unknown Devices
+                  </span>
+                  <span className="text-[11px] text-muted-foreground/80">
+                    {controller.unknownStreamers.length}
+                  </span>
+                </div>
+                <ul className="flex flex-col gap-2" aria-label="Unknown devices">
+                  {controller.unknownStreamers.map(renderCard)}
+                </ul>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </section>

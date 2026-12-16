@@ -195,7 +195,13 @@ pub fn run() {
         });
     });
 
-    let _ = command_tx.try_send(AppCommand::StartBroadcasting);
+    let initial_network_profile = gemacast_core::network::detect_network_profile();
+    let initial_public_blocked = initial_network_profile.is_public();
+    if initial_public_blocked {
+        let _ = command_tx.try_send(AppCommand::RefreshDiagnostics);
+    } else {
+        let _ = command_tx.try_send(AppCommand::StartBroadcasting);
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Gemacast PC")
@@ -236,15 +242,33 @@ pub fn run() {
                     std::process::exit(1);
                 }
             };
+            if initial_public_blocked {
+                tray_manager.broadcast_toggle_item.set_text("Start Stream");
+            }
             spawn_tray_event_bridges(ui_sender.clone());
 
-            let ui_state = UiState::new(
+            let mut ui_state = UiState::new(
                 user_config.dark_mode,
                 crate::autostart::is_autostart_enabled(),
                 user_config.start_minimized,
                 user_config.effective_output_mode(),
                 user_config.streaming_output_device_id.clone(),
             );
+            ui_state.snapshot.network_profile = initial_network_profile.clone();
+            if initial_public_blocked {
+                ui_state.is_broadcasting = false;
+                ui_state.snapshot.is_broadcasting = false;
+                let net_name = initial_network_profile
+                    .name
+                    .as_deref()
+                    .unwrap_or("Wi-Fi Publik");
+                ui_state.set_banner(
+                    format!(
+                        "Jaringan Publik terdeteksi ({net_name}). Siaran dijeda otomatis demi keamanan."
+                    ),
+                    true,
+                );
+            }
 
             Ok(Box::new(GemacastDesktopApp {
                 tray: tray_manager,
@@ -253,6 +277,8 @@ pub fn run() {
                 command_tx,
                 ui_state,
                 pending_installer: None,
+                approved_public_network: None,
+                public_approval_pending: false,
                 quitting: false,
                 shutdown_started_at: None,
                 last_diagnostics_refresh: Instant::now(),
@@ -273,6 +299,8 @@ struct GemacastDesktopApp {
     command_tx: tokio::sync::mpsc::Sender<AppCommand>,
     ui_state: UiState,
     pending_installer: Option<PathBuf>,
+    approved_public_network: Option<String>,
+    public_approval_pending: bool,
     quitting: bool,
     shutdown_started_at: Option<Instant>,
     last_diagnostics_refresh: Instant,
@@ -300,8 +328,68 @@ impl GemacastDesktopApp {
         let _ = self.command_tx.try_send(AppCommand::ExitApp);
     }
 
+    fn current_public_network_key(&self) -> Option<String> {
+        if self.ui_state.snapshot.network_profile.is_public() {
+            Some(
+                self.ui_state
+                    .snapshot
+                    .network_profile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "Jaringan Publik".to_string()),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn request_public_network_approval(&mut self, network_key: String) {
+        if self.public_approval_pending {
+            return;
+        }
+        self.public_approval_pending = true;
+        let sender = self.ui_sender.clone();
+        std::thread::spawn(move || {
+            let description = format!(
+                "PC ini sedang terhubung ke jaringan Publik ({network_key}).\n\n\
+                 Audio UDP lewat Wi-Fi tidak terenkripsi sehingga berisiko disadap di jaringan umum. \
+                 Untuk Wi-Fi publik, disarankan memakai USB Tethering atau USB ADB.\n\n\
+                 Apakah kamu yakin ingin tetap menyalakan siaran di jaringan ini?"
+            );
+            let approved = rfd::MessageDialog::new()
+                .set_title("Peringatan Jaringan Publik")
+                .set_description(description)
+                .set_level(rfd::MessageLevel::Warning)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes;
+            let _ = sender.send(TrayEvent::PublicNetworkApprovalResult {
+                network_key,
+                approved,
+            });
+        });
+    }
+
+    fn start_broadcast_now(&mut self, banner_message: impl Into<String>) {
+        if let Err(e) = self.command_tx.try_send(AppCommand::StartBroadcasting) {
+            display_error_dialog(format!("Failed to start streaming: {e}"));
+            return;
+        }
+        self.ui_state.is_broadcasting = true;
+        self.tray.broadcast_toggle_item.set_text("Stop Stream");
+        self.ui_state.set_banner(banner_message, false);
+    }
+
     fn toggle_broadcast(&mut self) {
         let currently_broadcasting = self.ui_state.is_broadcasting;
+        if !currently_broadcasting
+            && let Some(net_key) = self.current_public_network_key()
+            && self.approved_public_network.as_deref() != Some(net_key.as_str())
+        {
+            self.request_public_network_approval(net_key);
+            return;
+        }
+
         let command = if currently_broadcasting {
             AppCommand::StopBroadcasting
         } else {
@@ -490,6 +578,24 @@ impl GemacastDesktopApp {
                 let _ = response_tx.send(approved);
                 let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
             }
+            TrayEvent::PublicNetworkApprovalResult {
+                network_key,
+                approved,
+            } => {
+                self.public_approval_pending = false;
+                if approved {
+                    self.approved_public_network = Some(network_key.clone());
+                    self.ui_state.public_network_approved = true;
+                    self.start_broadcast_now(format!(
+                        "Siaran diizinkan manual di jaringan publik ({network_key})."
+                    ));
+                } else {
+                    self.ui_state.set_banner(
+                        "Siaran tetap dijeda demi keamanan di jaringan publik.",
+                        false,
+                    );
+                }
+            }
             TrayEvent::UpdateReady {
                 version,
                 installer_path,
@@ -547,15 +653,41 @@ impl GemacastDesktopApp {
                 self.ui_state.remove_device(&device_id);
             }
             TrayEvent::PanelSnapshot(snapshot) => {
-                self.ui_state.is_broadcasting = snapshot.is_broadcasting;
+                let mut effective_broadcasting = snapshot.is_broadcasting;
+                if snapshot.network_profile.is_public() {
+                    let net_key = snapshot
+                        .network_profile
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "Jaringan Publik".to_string());
+                    let is_approved =
+                        self.approved_public_network.as_deref() == Some(net_key.as_str());
+                    self.ui_state.public_network_approved = is_approved;
+                    if !is_approved && snapshot.is_broadcasting {
+                        let _ = self.command_tx.try_send(AppCommand::StopBroadcasting);
+                        effective_broadcasting = false;
+                        self.ui_state.set_banner(
+                            format!(
+                                "Jaringan Publik terdeteksi ({net_key}). Siaran dijeda otomatis demi keamanan."
+                            ),
+                            true,
+                        );
+                    }
+                } else {
+                    self.approved_public_network = None;
+                    self.ui_state.public_network_approved = false;
+                }
+
+                self.ui_state.is_broadcasting = effective_broadcasting;
                 self.tray
                     .broadcast_toggle_item
-                    .set_text(if snapshot.is_broadcasting {
+                    .set_text(if effective_broadcasting {
                         "Stop Stream"
                     } else {
                         "Start Stream"
                     });
                 self.ui_state.snapshot = snapshot;
+                self.ui_state.snapshot.is_broadcasting = effective_broadcasting;
             }
             TrayEvent::PcVolumeChanged(level) => {
                 self.ui_state.snapshot.pc_output_volume = level;
