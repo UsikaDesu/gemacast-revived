@@ -887,11 +887,11 @@ fn render_hero_card(
                     ui.horizontal(|ui| {
                         let warning_text = if state.is_broadcasting {
                             format!(
-                                "Siaran berjalan atas izin manual di jaringan Publik ({net_name}). Audio UDP di Wi-Fi tidak terenkripsi."
+                                "Siaran Wi-Fi LAN berjalan atas izin manual di jaringan Publik ({net_name}). Audio UDP di Wi-Fi tidak terenkripsi."
                             )
                         } else {
                             format!(
-                                "Jaringan Publik terdeteksi ({net_name}). Disarankan memakai USB Tethering/ADB, atau ubah profil Wi-Fi rumah ke Private di Windows Settings."
+                                "Jaringan Publik terdeteksi ({net_name}). Siaran Wi-Fi LAN dijeda otomatis; USB ADB tetap aktif & aman, atau ubah profil Wi-Fi rumah ke Private di Windows Settings."
                             )
                         };
                         ui.label(RichText::new(warning_text).size(11.5).color(t.ink));
@@ -1017,7 +1017,10 @@ fn render_output_routing_controls(
                     }
                 });
 
-            if virtual_dev.is_none() && secondary_button(ui, "Situs VB-CABLE", t).clicked() {
+            if cfg!(target_os = "windows")
+                && virtual_dev.is_none()
+                && secondary_button(ui, "Situs VB-CABLE", t).clicked()
+            {
                 actions.push(UiAction::OpenVbCableDownload);
             }
         });
@@ -1748,76 +1751,104 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
             let qr_payload = build_qr_connect_payload(&state.snapshot.streamer_name, &ips);
             let mut copied_ip: Option<String> = None;
 
-            ui.horizontal(|ui| {
-                if let Some(payload) = qr_payload.as_deref() {
+            let render_qr_card = |ui: &mut egui::Ui,
+                                  qr_cache: &mut Option<CachedQrCode>,
+                                  payload: &str,
+                                  fixed_inner_width: Option<f32>| {
+                egui::Frame::NONE
+                    .fill(t.sidebar_bg)
+                    .stroke(stroke(1.0, t.border_control))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        if let Some(w) = fixed_inner_width {
+                            ui.set_max_width(w);
+                            ui.set_min_width(w);
+                        } else {
+                            ui.set_width(ui.available_width());
+                        }
+                        ui.vertical_centered(|ui| {
+                            render_qr_code_widget(ui, qr_cache, payload, 168.0);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Scan untuk Hubung Cepat")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(t.ink),
+                            );
+                            ui.label(
+                                RichText::new("Otomatis mencoba IP Wi-Fi / USB PC ini")
+                                    .size(11.0)
+                                    .color(t.muted),
+                            );
+                        });
+                    });
+            };
+
+            let render_ip_rows = |ui: &mut egui::Ui, copied_ip: &mut Option<String>| {
+                for (idx, iface) in state.snapshot.network_interfaces.iter().enumerate() {
                     egui::Frame::NONE
                         .fill(t.sidebar_bg)
                         .stroke(stroke(1.0, t.border_control))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(12))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                render_qr_code_widget(ui, &mut state.qr_cache, payload, 168.0);
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new("Scan untuk Hubung Cepat")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(t.ink),
-                                );
-                                ui.label(
-                                    RichText::new("Otomatis mencoba IP Wi-Fi / USB PC ini")
-                                        .size(11.0)
-                                        .color(t.muted),
-                                );
-                            });
-                        });
-                    ui.add_space(14.0);
-                }
-
-                ui.vertical(|ui| {
-                    for (idx, iface) in state.snapshot.network_interfaces.iter().enumerate() {
-                        egui::Frame::NONE
-                            .fill(t.sidebar_bg)
-                            .stroke(stroke(1.0, t.border_control))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(&iface.address)
-                                                    .monospace()
-                                                    .size(13.5)
-                                                    .strong()
-                                                    .color(t.ink),
-                                            );
-                                            if idx == 0 {
-                                                subtle_pill(ui, "Utama", t.emerald_soft, t.emerald);
-                                            }
-                                        });
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new(format!(
-                                                "{} · {}",
-                                                iface.name, iface.kind
-                                            ))
-                                            .size(11.5)
-                                            .color(t.muted),
+                                            RichText::new(&iface.address)
+                                                .monospace()
+                                                .size(13.5)
+                                                .strong()
+                                                .color(t.ink),
                                         );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if secondary_button(ui, "Salin IP", t).clicked() {
-                                            copied_ip = Some(iface.address.clone());
+                                        if idx == 0 {
+                                            subtle_pill(ui, "Utama", t.emerald_soft, t.emerald);
                                         }
                                     });
+                                    ui.label(
+                                        RichText::new(format!("{} · {}", iface.name, iface.kind))
+                                            .size(11.5)
+                                            .color(t.muted),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if secondary_button(ui, "Salin IP", t).clicked() {
+                                        *copied_ip = Some(iface.address.clone());
+                                    }
                                 });
                             });
-                        ui.add_space(6.0);
+                        });
+                    ui.add_space(6.0);
+                }
+            };
+
+            let qr_inner_w = 212.0_f32;
+            let side_by_side = qr_payload.is_some() && ui.available_width() >= 520.0;
+
+            if side_by_side {
+                ui.horizontal_top(|ui| {
+                    if let Some(payload) = qr_payload.as_deref() {
+                        render_qr_card(ui, &mut state.qr_cache, payload, Some(qr_inner_w));
+                        ui.add_space(8.0);
                     }
+
+                    let right_w = ui.available_width().max(180.0);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(right_w);
+                        ui.set_min_width(right_w);
+                        render_ip_rows(ui, &mut copied_ip);
+                    });
                 });
-            });
+            } else {
+                if let Some(payload) = qr_payload.as_deref() {
+                    render_qr_card(ui, &mut state.qr_cache, payload, None);
+                    ui.add_space(10.0);
+                }
+                render_ip_rows(ui, &mut copied_ip);
+            }
 
             if let Some(ip) = copied_ip {
                 ctx.copy_text(ip.clone());

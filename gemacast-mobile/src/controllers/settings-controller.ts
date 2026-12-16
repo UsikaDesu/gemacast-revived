@@ -174,10 +174,10 @@ export class SettingsController {
       incoming.bufferPreset !== undefined &&
       incoming.bufferPreset !== state.settings.bufferPreset
     ) {
-      settingsPatch.bufferPreset = incoming.bufferPreset;
       try {
         const config = getPresetConfig(incoming.bufferPreset, state.settings.customJitterConfig);
         await tauriBridge.updateJitterConfig({ jitterConfig: config });
+        settingsPatch.bufferPreset = incoming.bufferPreset;
       } catch (error) {
         console.warn('Failed to apply synced buffer preset:', error);
       }
@@ -186,9 +186,9 @@ export class SettingsController {
     if (incoming.gainDb !== undefined && Number.isFinite(incoming.gainDb)) {
       const clamped = Math.round(Math.min(12, Math.max(-24, incoming.gainDb)) * 10) / 10;
       if (clamped !== state.settings.gainDb) {
-        settingsPatch.gainDb = clamped;
         try {
           await tauriBridge.setAudioGain({ gainDb: clamped });
+          settingsPatch.gainDb = clamped;
         } catch (error) {
           console.warn('Failed to apply synced audio gain:', error);
         }
@@ -199,9 +199,9 @@ export class SettingsController {
       incoming.matchPcVolume !== undefined &&
       incoming.matchPcVolume !== state.settings.matchPcVolume
     ) {
-      settingsPatch.matchPcVolume = incoming.matchPcVolume;
       try {
         await tauriBridge.setMatchPcVolume({ enabled: incoming.matchPcVolume });
+        settingsPatch.matchPcVolume = incoming.matchPcVolume;
       } catch (error) {
         console.warn('Failed to apply synced matchPcVolume:', error);
       }
@@ -212,9 +212,9 @@ export class SettingsController {
       incoming.exclusiveMode !== state.settings.exclusiveMode &&
       state.exclusiveSupported
     ) {
-      settingsPatch.exclusiveMode = incoming.exclusiveMode;
       try {
         await tauriBridge.restartSession({ exclusiveMode: incoming.exclusiveMode });
+        settingsPatch.exclusiveMode = incoming.exclusiveMode;
       } catch (error) {
         console.warn('Failed to apply synced exclusiveMode:', error);
       }

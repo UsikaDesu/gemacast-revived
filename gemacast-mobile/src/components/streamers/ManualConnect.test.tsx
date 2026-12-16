@@ -78,7 +78,38 @@ describe('ManualConnect', () => {
     expect(state.connectedStreamer?.deviceId).toBe('real-pc-id');
   });
 
-  it('does not add a duplicate card when discovery arrives after QR manual connect', () => {
+  it('uses real PC deviceId and hostname from probeStreamer on QR connect', async () => {
+    setupInvokeMock({
+      probe_streamer: {
+        deviceId: 'PC_REAL_SHA256_ID',
+        streamerName: 'Usika Workstation',
+        isOffline: false,
+      },
+      connect_to_streamer: undefined,
+      establish_websocket: undefined,
+      get_audio_sources: {
+        sources: [{ type: 'desktop' }],
+        capabilities: { supportsProcessCapture: true, supportsVolumeSync: true },
+      },
+      get_process_list: [],
+      sync_phone_settings: undefined,
+      start_audio_playback: undefined,
+      get_paired_pc_ids: ['PC_REAL_SHA256_ID'],
+    });
+
+    const ok = await manualConnectionController.connectFromQrPayload(
+      'gemacast://connect?ips=192.168.1.4&name=Usika',
+    );
+    expect(ok).toBe(true);
+
+    const state = useAppStore.getState();
+    expect(state.discoveredStreamers).toHaveLength(1);
+    expect(state.discoveredStreamers[0].deviceId).toBe('PC_REAL_SHA256_ID');
+    expect(state.discoveredStreamers[0].deviceName).toBe('Usika Workstation');
+    expect(state.connectedStreamer?.deviceId).toBe('PC_REAL_SHA256_ID');
+  });
+
+  it('upgrades manual entry to real deviceId without duplicating when discovery arrives', () => {
     const manual = {
       deviceId: 'manual-192.168.1.4',
       deviceName: 'Usika',
@@ -88,6 +119,7 @@ describe('ManualConnect', () => {
     useAppStore.getState().patch({
       discoveredStreamers: [manual],
       connectedStreamer: manual,
+      lastConnectedStreamer: manual,
       status: Status.Connected,
     });
 
@@ -100,7 +132,10 @@ describe('ManualConnect', () => {
 
     const state = useAppStore.getState();
     expect(state.discoveredStreamers).toHaveLength(1);
+    expect(state.discoveredStreamers[0].deviceId).toBe('real-pc-id');
     expect(state.discoveredStreamers[0].deviceName).toBe('Usika PC');
+    expect(state.connectedStreamer?.deviceId).toBe('real-pc-id');
+    expect(state.lastConnectedStreamer?.deviceId).toBe('real-pc-id');
   });
 
   it('renders input and connect button when expanded', () => {

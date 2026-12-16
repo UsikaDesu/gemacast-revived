@@ -93,4 +93,7 @@ pub trait TrayNotifier: Send + Sync {
 
     /// Update the 1-click VB-CABLE installation progress state in the desktop UI.
     fn notify_vbcable_installing(&self, _installing: bool) {}
+
+    /// Notify the desktop UI/tray that LAN broadcasting was paused due to an unapproved Public network.
+    fn notify_public_network_blocked(&self, _profile: gemacast_core::network::NetworkProfileInfo) {}
 }

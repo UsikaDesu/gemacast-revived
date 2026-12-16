@@ -8,7 +8,8 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::{ComInterface, GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR};
@@ -53,9 +54,28 @@ impl Drop for PolicyConfigPtr {
     }
 }
 
-fn open_default_endpoint_volume() -> Result<IAudioEndpointVolume, String> {
+struct ComGuard(bool);
+
+impl ComGuard {
+    unsafe fn init_mta() -> Self {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        Self(initialized)
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn with_default_endpoint_volume<T>(
+    f: impl FnOnce(&IAudioEndpointVolume) -> Result<T, String>,
+) -> Result<T, String> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard::init_mta();
 
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -63,9 +83,10 @@ fn open_default_endpoint_volume() -> Result<IAudioEndpointVolume, String> {
         let device = enumerator
             .GetDefaultAudioEndpoint(eRender, eConsole)
             .map_err(|e| format!("GetDefaultAudioEndpoint failed: {e}"))?;
-        device
+        let endpoint: IAudioEndpointVolume = device
             .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("IAudioEndpointVolume activate failed: {e}"))
+            .map_err(|e| format!("IAudioEndpointVolume activate failed: {e}"))?;
+        f(&endpoint)
     }
 }
 
@@ -93,46 +114,53 @@ unsafe fn read_device_friendly_name(device: &IMMDevice) -> Option<String> {
 }
 
 pub fn read_master_volume_scalar() -> Option<f32> {
-    unsafe {
-        let endpoint = open_default_endpoint_volume().ok()?;
-
+    with_default_endpoint_volume(|endpoint| unsafe {
         let muted = endpoint.GetMute().map(|m| m.as_bool()).unwrap_or(false);
         if muted {
-            return Some(0.0);
+            return Ok(Some(0.0));
         }
 
-        let scalar = endpoint.GetMasterVolumeLevelScalar().ok()?;
-        normalize_level(scalar)
-    }
+        let scalar = endpoint
+            .GetMasterVolumeLevelScalar()
+            .map_err(|e| e.to_string())?;
+        Ok(normalize_level(scalar))
+    })
+    .ok()
+    .flatten()
 }
 
 pub fn read_master_volume_scalar_ignoring_mute() -> Option<f32> {
-    unsafe {
-        let endpoint = open_default_endpoint_volume().ok()?;
-        let scalar = endpoint.GetMasterVolumeLevelScalar().ok()?;
-        normalize_level(scalar)
-    }
+    with_default_endpoint_volume(|endpoint| unsafe {
+        let scalar = endpoint
+            .GetMasterVolumeLevelScalar()
+            .map_err(|e| e.to_string())?;
+        Ok(normalize_level(scalar))
+    })
+    .ok()
+    .flatten()
 }
 
 pub fn get_master_mute() -> Option<bool> {
-    unsafe {
-        let endpoint = open_default_endpoint_volume().ok()?;
-        endpoint.GetMute().ok().map(|m| m.as_bool())
-    }
+    with_default_endpoint_volume(|endpoint| unsafe {
+        endpoint
+            .GetMute()
+            .map(|m| m.as_bool())
+            .map_err(|e| e.to_string())
+    })
+    .ok()
 }
 
 pub fn set_master_mute(muted: bool) -> Result<(), String> {
-    unsafe {
-        let endpoint = open_default_endpoint_volume()?;
+    with_default_endpoint_volume(|endpoint| unsafe {
         endpoint
             .SetMute(muted, std::ptr::null())
             .map_err(|e| format!("SetMute({muted}) failed: {e}"))
-    }
+    })
 }
 
 pub fn get_default_render_device_id() -> Option<String> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard::init_mta();
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
@@ -142,7 +170,7 @@ pub fn get_default_render_device_id() -> Option<String> {
 
 pub fn list_render_output_devices() -> Vec<OutputDeviceInfo> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard::init_mta();
         let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
         else {
@@ -193,7 +221,7 @@ pub fn set_default_render_device(device_id: &str) -> Result<(), String> {
     let pcwstr = PCWSTR(wide_id.as_ptr());
 
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard::init_mta();
         let unknown: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
             .map_err(|e| format!("CoCreateInstance(CPolicyConfigClient) failed: {e}"))?;
 

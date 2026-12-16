@@ -95,7 +95,9 @@ impl ControlDispatcher {
                                 pc_certificate_fingerprint: Some(
                                     self.pc_certificate_fingerprint.clone(),
                                 ),
-                                pc_output_volume: read_pc_output_volume(),
+                                pc_output_volume: read_pc_output_volume(
+                                    self.auto_mute.is_muted_by_app(),
+                                ),
                             }));
                             return;
                         }
@@ -154,7 +156,9 @@ impl ControlDispatcher {
                             pc_certificate_fingerprint: Some(
                                 self.pc_certificate_fingerprint.clone(),
                             ),
-                            pc_output_volume: read_pc_output_volume(),
+                            pc_output_volume: read_pc_output_volume(
+                                self.auto_mute.is_muted_by_app(),
+                            ),
                         }));
                         return;
                     }
@@ -249,7 +253,9 @@ impl ControlDispatcher {
                             pc_certificate_fingerprint: Some(
                                 self.pc_certificate_fingerprint.clone(),
                             ),
-                            pc_output_volume: read_pc_output_volume(),
+                            pc_output_volume: read_pc_output_volume(
+                                self.auto_mute.is_muted_by_app(),
+                            ),
                         }));
                         return;
                     }
@@ -324,7 +330,9 @@ impl ControlDispatcher {
                                     pc_certificate_fingerprint: Some(
                                         self.pc_certificate_fingerprint.clone(),
                                     ),
-                                    pc_output_volume: read_pc_output_volume(),
+                                    pc_output_volume: read_pc_output_volume(
+                                        self.auto_mute.is_muted_by_app(),
+                                    ),
                                 },
                             )
                         }
@@ -419,17 +427,36 @@ impl ControlDispatcher {
             }
             ControlCommand::SyncPhoneSettings {
                 device_id,
+                generation,
                 settings,
             } => {
+                if !self.authorizer.is_current(&device_id, generation) {
+                    tracing::debug!(
+                        "Ignoring stale SyncPhoneSettings for {:?} (gen {:?})",
+                        device_id,
+                        generation
+                    );
+                    return;
+                }
                 self.tray.notify_phone_settings_updated(device_id, settings);
             }
             ControlCommand::ReportPhoneTelemetry {
                 device_id,
+                generation,
                 telemetry,
             } => {
+                if !self.authorizer.is_current(&device_id, generation) {
+                    return;
+                }
                 self.tray.notify_phone_telemetry(device_id, telemetry);
             }
-            ControlCommand::RequestSettingsSync { device_id } => {
+            ControlCommand::RequestSettingsSync {
+                device_id,
+                generation,
+            } => {
+                if !self.authorizer.is_current(&device_id, generation) {
+                    return;
+                }
                 let pc_settings = self.auto_mute.to_synced_pc_settings();
                 let _ = ControlEventBus::send(
                     &self.ws_connections,
@@ -439,10 +466,19 @@ impl ControlDispatcher {
                 .await;
             }
             ControlCommand::UpdatePcSettings {
-                device_id: _,
+                device_id,
+                generation,
                 output_mode,
                 target_device_id,
             } => {
+                if !self.authorizer.is_current(&device_id, generation) {
+                    tracing::debug!(
+                        "Ignoring stale UpdatePcSettings from {:?} (gen {:?})",
+                        device_id,
+                        generation
+                    );
+                    return;
+                }
                 let Some(mode) = PcOutputMode::from_wire(&output_mode) else {
                     tracing::warn!("Ignoring unknown PC output mode from phone: {output_mode}");
                     return;
@@ -452,12 +488,13 @@ impl ControlDispatcher {
                     .sync_active_streams(self.registry.all_devices().len());
                 match self.auto_mute.configure(mode, target_device_id.clone()) {
                     Ok(status) => {
-                        let mut cfg = crate::config::load_config();
-                        cfg.pc_output_mode = mode;
-                        cfg.mute_pc_while_streaming = mode == PcOutputMode::MuteHardware;
-                        cfg.streaming_output_device_id = target_device_id.clone();
-                        cfg.pc_output_mode_user_configured = true;
-                        let _ = crate::config::save_config(&cfg);
+                        let target_for_cfg = target_device_id.clone();
+                        let _ = crate::config::update_config(|cfg| {
+                            cfg.pc_output_mode = mode;
+                            cfg.mute_pc_while_streaming = mode == PcOutputMode::MuteHardware;
+                            cfg.streaming_output_device_id = target_for_cfg;
+                            cfg.pc_output_mode_user_configured = true;
+                        });
 
                         self.tray.notify_pc_config_updated(mode, target_device_id);
                         self.tray.notify_output_routing_changed(status);
@@ -505,7 +542,7 @@ impl ControlDispatcher {
                     pending_request_id: None,
                     device_auth_challenge: None,
                     pc_certificate_fingerprint: Some(self.pc_certificate_fingerprint.clone()),
-                    pc_output_volume: read_pc_output_volume(),
+                    pc_output_volume: read_pc_output_volume(self.auto_mute.is_muted_by_app()),
                 });
             }
         }
@@ -616,14 +653,20 @@ pub async fn unregister_device(
     audio.unsubscribe(&device_id).await
 }
 
-fn read_pc_output_volume() -> Option<f32> {
+fn read_pc_output_volume(muted_by_app: bool) -> Option<f32> {
     #[cfg(not(target_os = "android"))]
     {
         use gemacast_core::ports::output_volume::OutputVolumeReader;
-        gemacast_core::adapters::output_volume::PlatformOutputVolumeReader::new().read()
+        let reader = gemacast_core::adapters::output_volume::PlatformOutputVolumeReader::new();
+        if muted_by_app {
+            reader.read_ignoring_mute()
+        } else {
+            reader.read()
+        }
     }
     #[cfg(target_os = "android")]
     {
+        let _ = muted_by_app;
         None
     }
 }

@@ -16,9 +16,14 @@ pub struct UpdateChecker {
 
 impl UpdateChecker {
     pub fn latest_release() -> Self {
+        let http_client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Self {
             manifest_url: UPDATER_URL.to_string(),
-            http_client: Client::new(),
+            http_client,
             retry_policy: RetryPolicy::for_network_requests(),
         }
     }

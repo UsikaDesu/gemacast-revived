@@ -38,4 +38,7 @@ pub trait FrontendNotifier: Send + Sync {
     fn latest_phone_telemetry(&self) -> Option<PhoneTelemetry> {
         None
     }
+
+    /// Clear cached telemetry when playback pauses/stops or a session ends.
+    fn clear_phone_telemetry(&self) {}
 }

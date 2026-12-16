@@ -127,4 +127,10 @@ impl FrontendNotifier for TauriFrontendNotifier {
     fn latest_phone_telemetry(&self) -> Option<PhoneTelemetry> {
         self.latest_telemetry.lock().ok().and_then(|slot| *slot)
     }
+
+    fn clear_phone_telemetry(&self) {
+        if let Ok(mut slot) = self.latest_telemetry.lock() {
+            *slot = None;
+        }
+    }
 }

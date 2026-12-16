@@ -140,22 +140,27 @@ export const useAppStore = create<AppStore>((set, get) => ({
         (s) => s.deviceId.startsWith('manual-') && s.addr.split(':')[0] === incomingIp,
       );
 
+      let lastConnectedStreamer = state.lastConnectedStreamer;
       if (index >= 0) {
         list[index] = streamer;
         if (manualIndex >= 0 && manualIndex !== index) {
-          if (connectedStreamer?.deviceId !== list[manualIndex].deviceId) {
-            list.splice(manualIndex, 1);
+          const oldManualId = list[manualIndex].deviceId;
+          if (connectedStreamer?.deviceId === oldManualId) {
+            connectedStreamer = streamer;
           }
+          if (lastConnectedStreamer?.deviceId === oldManualId) {
+            lastConnectedStreamer = streamer;
+          }
+          list.splice(manualIndex, 1);
         }
       } else if (manualIndex >= 0) {
-        if (connectedStreamer?.deviceId === list[manualIndex].deviceId) {
-          // Currently connected via the manual/QR entry for this IP — update its name
-          // in place instead of showing a duplicate card for the same PC.
-          const updatedManual = { ...list[manualIndex], deviceName: streamer.deviceName };
-          list[manualIndex] = updatedManual;
-          connectedStreamer = updatedManual;
-        } else {
-          list[manualIndex] = streamer;
+        const oldManualId = list[manualIndex].deviceId;
+        list[manualIndex] = streamer;
+        if (connectedStreamer?.deviceId === oldManualId) {
+          connectedStreamer = streamer;
+        }
+        if (lastConnectedStreamer?.deviceId === oldManualId) {
+          lastConnectedStreamer = streamer;
         }
       } else {
         list.push(streamer);
@@ -163,21 +168,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (connectedStreamer?.deviceId === streamer.deviceId) {
         connectedStreamer = streamer;
       }
+      set({ discoveredStreamers: list, connectedStreamer, lastConnectedStreamer });
+      if (
+        !streamer.isOffline &&
+        state.settings.autoReconnect &&
+        state.status === Status.Listening &&
+        lastConnectedStreamer?.deviceId === streamer.deviceId &&
+        state.lastConnectedMode === state.settings.mode &&
+        !state.isSuspended
+      ) {
+        return streamer;
+      }
+      return null;
     }
 
     set({ discoveredStreamers: list, connectedStreamer });
-
-    if (
-      !streamer.isOffline &&
-      state.settings.autoReconnect &&
-      state.status === Status.Listening &&
-      state.lastConnectedStreamer?.deviceId === streamer.deviceId &&
-      state.lastConnectedMode === state.settings.mode &&
-      !state.isSuspended
-    ) {
-      return streamer;
-    }
-
     return null;
   },
 

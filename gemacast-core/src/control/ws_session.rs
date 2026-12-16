@@ -108,6 +108,12 @@ impl WebSocketSession {
                                     }
                                 }
                                 Err(error) => {
+                                    if is_unknown_ws_event_tag(&text) {
+                                        tracing::debug!(
+                                            "Ignoring unrecognized forward-compatible WsEvent: {error}"
+                                        );
+                                        continue;
+                                    }
                                     let err = ControlError::Serialization(error).into();
                                     if event_tx.send(Err(err)).await.is_err() {
                                         close_websocket(&mut ws_stream).await;
@@ -190,4 +196,38 @@ where
         }
     })
     .await;
+}
+
+fn is_unknown_ws_event_tag(text: &str) -> bool {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let Some(tag) = map.get("type").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    !matches!(
+        tag,
+        "HEARTBEAT_ACKNOWLEDGED"
+            | "DISCONNECT"
+            | "ERROR"
+            | "VOLUME_CHANGED"
+            | "PHONE_SETTINGS_SYNCED"
+            | "PC_SETTINGS_SYNCED"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_event_tag_is_recognized_for_forward_compat() {
+        assert!(is_unknown_ws_event_tag(
+            r#"{"type":"FUTURE_V2_EVENT","payload":{"foo":1}}"#
+        ));
+        assert!(!is_unknown_ws_event_tag(
+            r#"{"type":"VOLUME_CHANGED","payload":"bad"}"#
+        ));
+        assert!(!is_unknown_ws_event_tag("not json"));
+    }
 }

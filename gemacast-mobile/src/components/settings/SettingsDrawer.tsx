@@ -212,7 +212,7 @@ export function SettingsDrawer() {
               <svg
                 width={30}
                 height={30}
-                fill="#000000"
+                fill="currentColor"
                 viewBox="0 -0.5 25 25"
                 xmlns="http://www.w3.org/2000/svg"
               >

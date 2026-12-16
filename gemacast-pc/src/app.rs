@@ -172,7 +172,15 @@ pub fn run() {
     let ui_sender = UiEventSender::new(ui_tx);
     let (command_tx, command_rx) = tokio::sync::mpsc::channel::<AppCommand>(32);
 
-    crate::background::spawn_background_engine(ui_sender.clone(), command_rx);
+    let initial_network_profile = gemacast_core::network::detect_network_profile();
+    let initial_public_blocked = initial_network_profile.is_public();
+
+    crate::background::spawn_background_engine(
+        ui_sender.clone(),
+        command_tx.clone(),
+        command_rx,
+        initial_public_blocked,
+    );
 
     let term_sender = ui_sender.clone();
     std::thread::spawn(|| {
@@ -195,8 +203,6 @@ pub fn run() {
         });
     });
 
-    let initial_network_profile = gemacast_core::network::detect_network_profile();
-    let initial_public_blocked = initial_network_profile.is_public();
     if initial_public_blocked {
         let _ = command_tx.try_send(AppCommand::RefreshDiagnostics);
     } else {
@@ -264,7 +270,7 @@ pub fn run() {
                     .unwrap_or("Wi-Fi Publik");
                 ui_state.set_banner(
                     format!(
-                        "Jaringan Publik terdeteksi ({net_name}). Siaran dijeda otomatis demi keamanan."
+                        "Jaringan Publik terdeteksi ({net_name}). Siaran Wi-Fi LAN dijeda otomatis demi keamanan (USB ADB tetap aktif)."
                     ),
                     true,
                 );
@@ -353,8 +359,8 @@ impl GemacastDesktopApp {
             let description = format!(
                 "PC ini sedang terhubung ke jaringan Publik ({network_key}).\n\n\
                  Audio UDP lewat Wi-Fi tidak terenkripsi sehingga berisiko disadap di jaringan umum. \
-                 Untuk Wi-Fi publik, disarankan memakai USB Tethering atau USB ADB.\n\n\
-                 Apakah kamu yakin ingin tetap menyalakan siaran di jaringan ini?"
+                 Koneksi USB ADB tetap aktif dan aman tanpa perlu menyalakan siaran Wi-Fi.\n\n\
+                 Apakah kamu yakin ingin tetap menyalakan siaran Wi-Fi LAN di jaringan ini?"
             );
             let approved = rfd::MessageDialog::new()
                 .set_title("Peringatan Jaringan Publik")
@@ -368,16 +374,6 @@ impl GemacastDesktopApp {
                 approved,
             });
         });
-    }
-
-    fn start_broadcast_now(&mut self, banner_message: impl Into<String>) {
-        if let Err(e) = self.command_tx.try_send(AppCommand::StartBroadcasting) {
-            display_error_dialog(format!("Failed to start streaming: {e}"));
-            return;
-        }
-        self.ui_state.is_broadcasting = true;
-        self.tray.broadcast_toggle_item.set_text("Stop Stream");
-        self.ui_state.set_banner(banner_message, false);
     }
 
     fn toggle_broadcast(&mut self) {
@@ -424,9 +420,9 @@ impl GemacastDesktopApp {
             return;
         }
 
-        let mut cfg = crate::config::load_config();
-        cfg.launch_on_startup = enabled;
-        if let Err(e) = crate::config::save_config(&cfg) {
+        if let Err(e) = crate::config::update_config(|cfg| {
+            cfg.launch_on_startup = enabled;
+        }) {
             tracing::warn!("Failed to save config: {}", e);
             self.ui_state
                 .set_banner(format!("Gagal menyimpan config.json: {e}"), true);
@@ -445,9 +441,9 @@ impl GemacastDesktopApp {
 
     fn set_start_minimized(&mut self, enabled: bool) {
         self.ui_state.start_minimized = enabled;
-        let mut cfg = crate::config::load_config();
-        cfg.start_minimized = enabled;
-        if let Err(e) = crate::config::save_config(&cfg) {
+        if let Err(e) = crate::config::update_config(|cfg| {
+            cfg.start_minimized = enabled;
+        }) {
             tracing::warn!("Failed to save config: {}", e);
             self.ui_state
                 .set_banner(format!("Gagal menyimpan config.json: {e}"), true);
@@ -471,12 +467,13 @@ impl GemacastDesktopApp {
         self.ui_state.pc_output_mode = mode;
         self.ui_state.streaming_output_device_id = target_device_id.clone();
 
-        let mut cfg = crate::config::load_config();
-        cfg.pc_output_mode = mode;
-        cfg.mute_pc_while_streaming = mode == crate::auto_mute::PcOutputMode::MuteHardware;
-        cfg.streaming_output_device_id = target_device_id.clone();
-        cfg.pc_output_mode_user_configured = true;
-        if let Err(e) = crate::config::save_config(&cfg) {
+        let target_for_cfg = target_device_id.clone();
+        if let Err(e) = crate::config::update_config(|cfg| {
+            cfg.pc_output_mode = mode;
+            cfg.mute_pc_while_streaming = mode == crate::auto_mute::PcOutputMode::MuteHardware;
+            cfg.streaming_output_device_id = target_for_cfg;
+            cfg.pc_output_mode_user_configured = true;
+        }) {
             tracing::warn!("Failed to save config: {}", e);
             self.ui_state
                 .set_banner(format!("Gagal menyimpan config.json: {e}"), true);
@@ -508,10 +505,24 @@ impl GemacastDesktopApp {
         if confirmed == rfd::MessageDialogResult::Ok {
             match crate::updater::install_update(installer_path) {
                 Ok(must_exit_now) => {
-                    if must_exit_now {
-                        std::process::exit(0);
+                    // Gracefully stop background streams & restore PC audio output/mute
+                    // BEFORE calling `std::process::exit(0)` (which skips `Drop`).
+                    self.ui_sender.clear_window_handle();
+                    let _ = self.command_tx.try_send(AppCommand::ExitApp);
+                    let wait_budget = if must_exit_now {
+                        Duration::from_millis(800)
+                    } else {
+                        Duration::from_secs(2)
+                    };
+                    let deadline = Instant::now() + wait_budget;
+                    while Instant::now() < deadline {
+                        match self.ui_rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(TrayEvent::ShutdownComplete) => break,
+                            Ok(_) => continue,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
                     }
-                    std::thread::sleep(Duration::from_millis(500));
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -578,6 +589,24 @@ impl GemacastDesktopApp {
                 let _ = response_tx.send(approved);
                 let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
             }
+            TrayEvent::PublicNetworkBlocked(profile) => {
+                let net_name = profile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "Jaringan Publik".to_string());
+                self.approved_public_network = None;
+                self.ui_state.public_network_approved = false;
+                self.ui_state.is_broadcasting = false;
+                self.ui_state.snapshot.is_broadcasting = false;
+                self.ui_state.snapshot.network_profile = profile;
+                self.tray.broadcast_toggle_item.set_text("Start Stream");
+                self.ui_state.set_banner(
+                    format!(
+                        "Jaringan Publik terdeteksi ({net_name}). Siaran Wi-Fi LAN dijeda otomatis demi keamanan (USB ADB tetap aktif)."
+                    ),
+                    true,
+                );
+            }
             TrayEvent::PublicNetworkApprovalResult {
                 network_key,
                 approved,
@@ -586,12 +615,24 @@ impl GemacastDesktopApp {
                 if approved {
                     self.approved_public_network = Some(network_key.clone());
                     self.ui_state.public_network_approved = true;
-                    self.start_broadcast_now(format!(
-                        "Siaran diizinkan manual di jaringan publik ({network_key})."
-                    ));
+                    if let Err(e) = self
+                        .command_tx
+                        .try_send(AppCommand::ApprovePublicNetwork(network_key.clone()))
+                    {
+                        display_error_dialog(format!("Failed to start streaming: {e}"));
+                        return;
+                    }
+                    self.ui_state.is_broadcasting = true;
+                    self.tray.broadcast_toggle_item.set_text("Stop Stream");
+                    self.ui_state.set_banner(
+                        format!(
+                            "Siaran Wi-Fi LAN diizinkan manual di jaringan publik ({network_key})."
+                        ),
+                        false,
+                    );
                 } else {
                     self.ui_state.set_banner(
-                        "Siaran tetap dijeda demi keamanan di jaringan publik.",
+                        "Siaran Wi-Fi LAN tetap dijeda demi keamanan di jaringan publik (USB ADB tetap aktif).",
                         false,
                     );
                 }
@@ -664,11 +705,13 @@ impl GemacastDesktopApp {
                         self.approved_public_network.as_deref() == Some(net_key.as_str());
                     self.ui_state.public_network_approved = is_approved;
                     if !is_approved && snapshot.is_broadcasting {
-                        let _ = self.command_tx.try_send(AppCommand::StopBroadcasting);
+                        let _ = self.command_tx.try_send(AppCommand::PauseForPublicNetwork(
+                            snapshot.network_profile.clone(),
+                        ));
                         effective_broadcasting = false;
                         self.ui_state.set_banner(
                             format!(
-                                "Jaringan Publik terdeteksi ({net_key}). Siaran dijeda otomatis demi keamanan."
+                                "Jaringan Publik terdeteksi ({net_key}). Siaran Wi-Fi LAN dijeda otomatis demi keamanan (USB ADB tetap aktif)."
                             ),
                             true,
                         );
@@ -872,9 +915,10 @@ impl GemacastDesktopApp {
             UiAction::ToggleTheme => {
                 self.ui_state.dark_mode = !self.ui_state.dark_mode;
                 crate::ui::apply_theme(ctx, self.ui_state.dark_mode);
-                let mut cfg = crate::config::load_config();
-                cfg.dark_mode = self.ui_state.dark_mode;
-                let _ = crate::config::save_config(&cfg);
+                let dark_mode = self.ui_state.dark_mode;
+                let _ = crate::config::update_config(|cfg| {
+                    cfg.dark_mode = dark_mode;
+                });
             }
             UiAction::CheckForUpdates => {
                 let _ = self.command_tx.try_send(AppCommand::CheckForUpdates);
@@ -931,6 +975,7 @@ impl eframe::App for GemacastDesktopApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui_sender.clear_window_handle();
         let _ = self.command_tx.try_send(AppCommand::StopAllStreams);
         std::thread::sleep(Duration::from_millis(150));
     }

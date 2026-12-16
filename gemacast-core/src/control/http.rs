@@ -96,6 +96,7 @@ mod tests {
         let state = ControlServerState {
             command_tx,
             is_broadcasting: Arc::new(AtomicBool::new(broadcasting)),
+            allow_loopback_while_offline: Arc::new(AtomicBool::new(false)),
             streamer_id: DeviceId("test-streamer".to_string()),
             streamer_name: "Test Streamer".to_string(),
             ws_connections: Arc::new(Mutex::new(HashMap::new())),
@@ -337,5 +338,55 @@ mod tests {
         let body: PresenceResponse = response.json().await.unwrap();
         assert_eq!(body.device_id.0, "test-streamer");
         assert!(!body.is_offline);
+    }
+
+    #[tokio::test]
+    async fn connect_endpoint_allows_loopback_when_public_guard_pauses_lan() {
+        let (command_tx, mut command_rx) = mpsc::channel(10);
+        let authorizer = crate::control::SessionAuthorizer::default();
+        let state = ControlServerState {
+            command_tx,
+            is_broadcasting: Arc::new(AtomicBool::new(false)),
+            allow_loopback_while_offline: Arc::new(AtomicBool::new(true)),
+            streamer_id: DeviceId("test-streamer".to_string()),
+            streamer_name: "Test Streamer".to_string(),
+            ws_connections: Arc::new(Mutex::new(HashMap::new())),
+            process_lister: MockProcessLister,
+            authorizer,
+            pc_certificate_fingerprint: "test-certificate".to_string(),
+        };
+
+        let app = build_router(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(
+                PlainListener(listener),
+                app.into_make_service_with_connect_info::<PeerAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let req_body = connect_request("adb-device");
+        let request_task = tokio::spawn(async move {
+            client
+                .post(format!("http://127.0.0.1:{port}/connect"))
+                .json(&req_body)
+                .send()
+                .await
+                .unwrap()
+        });
+
+        match command_rx.recv().await.unwrap() {
+            ControlCommand::Connect { response_tx, .. } => {
+                let _ = response_tx.send(Ok(presence(DeviceId("test-streamer".into()), None)));
+            }
+            _ => panic!("Expected ControlCommand::Connect"),
+        }
+
+        let response = request_task.await.unwrap();
+        assert!(response.status().is_success());
     }
 }

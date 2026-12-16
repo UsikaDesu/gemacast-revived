@@ -155,4 +155,8 @@ impl TrayNotifier for EventLoopTrayNotifier {
     fn notify_vbcable_installing(&self, installing: bool) {
         let _ = self.sender.send(TrayEvent::VbCableInstalling(installing));
     }
+
+    fn notify_public_network_blocked(&self, profile: gemacast_core::network::NetworkProfileInfo) {
+        let _ = self.sender.send(TrayEvent::PublicNetworkBlocked(profile));
+    }
 }

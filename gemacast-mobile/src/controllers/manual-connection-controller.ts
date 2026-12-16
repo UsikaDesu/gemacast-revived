@@ -81,33 +81,61 @@ export class ManualConnectionController {
     };
   }
 
-  private async connectReachableAddress(address: string, displayName?: string): Promise<boolean> {
+  private async connectReachableAddress(
+    address: string,
+    displayName?: string,
+    probed?: { deviceId?: string; streamerName?: string } | null,
+  ): Promise<boolean> {
     const currentState = useAppStore.getState();
+    const probedDeviceId = probed?.deviceId?.trim() || undefined;
+    const probedName = probed?.streamerName?.trim() || undefined;
+
     const existingStreamer = currentState.discoveredStreamers.find(
-      (streamer) => streamer.addr.split(':')[0] === address,
+      (streamer) =>
+        (probedDeviceId !== undefined && streamer.deviceId === probedDeviceId) ||
+        streamer.addr.split(':')[0] === address,
     );
-    const targetStreamer = existingStreamer ?? {
-      deviceId: `manual-${address}`,
-      deviceName: displayName ?? `Manual: ${address}`,
-      addr: `${address}:${Ports.DISCOVERY}`,
-      isOffline: false,
-    };
+
+    const targetStreamer = existingStreamer
+      ? {
+          ...existingStreamer,
+          deviceId:
+            existingStreamer.deviceId.startsWith('manual-') && probedDeviceId
+              ? probedDeviceId
+              : existingStreamer.deviceId,
+          deviceName: probedName ?? displayName ?? existingStreamer.deviceName,
+          addr: `${address}:${Ports.DISCOVERY}`,
+          isOffline: false,
+        }
+      : {
+          deviceId: probedDeviceId ?? `manual-${address}`,
+          deviceName: probedName ?? displayName ?? `Manual: ${address}`,
+          addr: `${address}:${Ports.DISCOVERY}`,
+          isOffline: false,
+        };
+
     const previousStreamer = currentState.connectedStreamer;
+    const switchingPc =
+      previousStreamer !== null &&
+      previousStreamer.deviceId !== targetStreamer.deviceId &&
+      previousStreamer.addr.split(':')[0] !== address;
+
+    if (switchingPc) {
+      await connectionController.disconnect(true);
+    }
+
     const result = await connectionController.connect(targetStreamer);
     if (result.ok) {
-      if (!existingStreamer) {
-        const state = useAppStore.getState();
-        const withoutDuplicate = state.discoveredStreamers.filter(
-          (streamer) =>
-            streamer.deviceId !== targetStreamer.deviceId &&
-            streamer.addr.split(':')[0] !== address,
-        );
-        state.setDiscoveredStreamers([targetStreamer, ...withoutDuplicate]);
-      }
+      const state = useAppStore.getState();
+      const withoutDuplicate = state.discoveredStreamers.filter(
+        (streamer) =>
+          streamer.deviceId !== targetStreamer.deviceId && streamer.addr.split(':')[0] !== address,
+      );
+      state.setDiscoveredStreamers([targetStreamer, ...withoutDuplicate]);
       return true;
     }
 
-    if (previousStreamer) {
+    if (previousStreamer && switchingPc) {
       const restored = await connectionController.connect(previousStreamer);
       if (!restored.ok) {
         useToastStore.getState().show('warning', 'Could not restore the previous stream');
@@ -123,8 +151,9 @@ export class ManualConnectionController {
     }
 
     useAppStore.getState().patch({ isLoading: true });
+    let probed: { deviceId?: string; streamerName?: string } | undefined;
     try {
-      await tauriBridge.probeStreamer({
+      probed = await tauriBridge.probeStreamer({
         ip: address,
         deviceId: useAppStore.getState().deviceInfo.deviceId,
       });
@@ -134,7 +163,7 @@ export class ManualConnectionController {
       return false;
     }
 
-    return this.connectReachableAddress(address);
+    return this.connectReachableAddress(address, undefined, probed);
   }
 
   async connectFromQrPayload(raw: string): Promise<boolean> {
@@ -147,10 +176,11 @@ export class ManualConnectionController {
     useAppStore.getState().patch({ isLoading: true });
     const deviceId = useAppStore.getState().deviceInfo.deviceId;
     let reachableIp: string | null = null;
+    let probed: { deviceId?: string; streamerName?: string } | undefined;
 
     for (const candidateIp of parsed.ips) {
       try {
-        await tauriBridge.probeStreamer({ ip: candidateIp, deviceId });
+        probed = await tauriBridge.probeStreamer({ ip: candidateIp, deviceId });
         reachableIp = candidateIp;
         break;
       } catch {
@@ -164,7 +194,7 @@ export class ManualConnectionController {
       return false;
     }
 
-    return this.connectReachableAddress(reachableIp, parsed.name);
+    return this.connectReachableAddress(reachableIp, parsed.name, probed);
   }
 }
 

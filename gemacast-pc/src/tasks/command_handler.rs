@@ -5,8 +5,8 @@
 //! holds trait-based dependencies for full unit testability.
 
 use std::net::{IpAddr, SocketAddrV4};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gemacast_core::adapters::output_volume::PlatformOutputVolumeReader;
 use gemacast_core::adapters::process_lister::DefaultProcessLister;
@@ -51,6 +51,8 @@ fn online_presence(streamer_id: &DeviceId, streamer_name: &str) -> ControlMessag
 /// independently unit-testable with mock implementations.
 pub struct CommandHandler {
     pub is_broadcasting: Arc<AtomicBool>,
+    pub allow_loopback_while_offline: Arc<AtomicBool>,
+    pub approved_public_network: Arc<Mutex<Option<String>>>,
     pub streamer_id: DeviceId,
     pub streamer_name: String,
     pub pc_certificate_fingerprint: String,
@@ -65,31 +67,61 @@ pub struct CommandHandler {
     pub ws_connections: WsConnectionMap,
 }
 
+fn collect_panel_snapshot(
+    streamer_name: String,
+    streamer_id: String,
+    pc_certificate_fingerprint: String,
+    is_broadcasting: bool,
+    auto_mute: &AutoMuteManager,
+    trusted_devices: &TrustedDeviceStore,
+) -> PanelSnapshot {
+    let processes = DefaultProcessLister.list_processes();
+    let reader = PlatformOutputVolumeReader::new();
+    let routing_status = auto_mute.status();
+    let pc_output_volume = if routing_status.muted_by_app {
+        reader.read_ignoring_mute()
+    } else {
+        reader.read()
+    };
+    PanelSnapshot {
+        streamer_name,
+        streamer_id,
+        pc_certificate_fingerprint,
+        is_broadcasting,
+        pc_output_volume,
+        output_routing_status: routing_status,
+        output_devices: auto_mute.list_output_devices(),
+        processes,
+        trusted_devices: trusted_devices.list(),
+        network_interfaces: collect_local_ipv4_interfaces(),
+        network_profile: gemacast_core::network::detect_network_profile(),
+    }
+}
+
 impl CommandHandler {
-    /// Collect current PC diagnostics (processes, trusted devices, IPs, volume) and push to UI.
-    pub fn publish_snapshot(&self) {
-        let processes = DefaultProcessLister.list_processes();
-        let reader = PlatformOutputVolumeReader::new();
-        let routing_status = self.auto_mute.status();
-        let pc_output_volume = if routing_status.muted_by_app {
-            reader.read_ignoring_mute()
-        } else {
-            reader.read()
-        };
-        let snapshot = PanelSnapshot {
-            streamer_name: self.streamer_name.clone(),
-            streamer_id: self.streamer_id.0.clone(),
-            pc_certificate_fingerprint: self.pc_certificate_fingerprint.clone(),
-            is_broadcasting: self.is_broadcasting.load(Ordering::Relaxed),
-            pc_output_volume,
-            output_routing_status: routing_status,
-            output_devices: self.auto_mute.list_output_devices(),
-            processes,
-            trusted_devices: self.trusted_devices.list(),
-            network_interfaces: collect_local_ipv4_interfaces(),
-            network_profile: gemacast_core::network::detect_network_profile(),
-        };
-        self.tray.notify_panel_snapshot(snapshot);
+    /// Collect current PC diagnostics on a blocking thread pool so Tokio workers never stall.
+    pub async fn publish_snapshot_async(&self) {
+        let streamer_name = self.streamer_name.clone();
+        let streamer_id = self.streamer_id.0.clone();
+        let pc_certificate_fingerprint = self.pc_certificate_fingerprint.clone();
+        let is_broadcasting = self.is_broadcasting.load(Ordering::Relaxed);
+        let auto_mute = self.auto_mute.clone();
+        let trusted_devices = self.trusted_devices.clone();
+
+        if let Ok(snapshot) = tokio::task::spawn_blocking(move || {
+            collect_panel_snapshot(
+                streamer_name,
+                streamer_id,
+                pc_certificate_fingerprint,
+                is_broadcasting,
+                &auto_mute,
+                &trusted_devices,
+            )
+        })
+        .await
+        {
+            self.tray.notify_panel_snapshot(snapshot);
+        }
     }
 
     /// Handle a single [`AppCommand`].
@@ -100,15 +132,27 @@ impl CommandHandler {
         match command {
             AppCommand::StartBroadcasting => {
                 self.handle_start_broadcasting(broadcaster).await;
-                self.publish_snapshot();
+                self.publish_snapshot_async().await;
+            }
+            AppCommand::ApprovePublicNetwork(network_key) => {
+                if let Ok(mut guard) = self.approved_public_network.lock() {
+                    *guard = Some(network_key);
+                }
+                self.handle_start_broadcasting(broadcaster).await;
+                self.publish_snapshot_async().await;
+            }
+            AppCommand::PauseForPublicNetwork(profile) => {
+                self.handle_pause_for_public_network(profile, broadcaster)
+                    .await;
+                self.publish_snapshot_async().await;
             }
             AppCommand::StopBroadcasting => {
                 self.handle_stop_broadcasting(broadcaster).await;
-                self.publish_snapshot();
+                self.publish_snapshot_async().await;
             }
             AppCommand::KickDevice(device_id) => {
                 self.handle_kick_device(device_id).await;
-                self.publish_snapshot();
+                self.publish_snapshot_async().await;
             }
             AppCommand::ChangeDeviceSource { device_id, source } => {
                 self.handle_change_device_source(device_id, source).await;
@@ -125,10 +169,10 @@ impl CommandHandler {
             }
             AppCommand::ForgetTrustedDevice(device_id) => {
                 self.handle_forget_trusted_device(device_id).await;
-                self.publish_snapshot();
+                self.publish_snapshot_async().await;
             }
             AppCommand::RefreshDiagnostics => {
-                self.publish_snapshot();
+                self.publish_snapshot_async().await;
             }
             AppCommand::ConfigureOutputRouting {
                 mode,
@@ -136,7 +180,7 @@ impl CommandHandler {
             } => {
                 self.handle_configure_output_routing(mode, target_device_id)
                     .await;
-                self.publish_snapshot();
+                self.publish_snapshot_async().await;
             }
             AppCommand::InstallVbCable => {
                 self.handle_install_vbcable();
@@ -155,7 +199,10 @@ impl CommandHandler {
 
     async fn handle_start_broadcasting(&self, broadcaster: &mut BroadcasterState) {
         tracing::info!("Executing StartBroadcasting command");
+        self.allow_loopback_while_offline
+            .store(false, Ordering::Relaxed);
         if broadcaster.shutdown_tx.is_some() {
+            self.is_broadcasting.store(true, Ordering::Relaxed);
             return;
         }
 
@@ -199,9 +246,53 @@ impl CommandHandler {
         });
     }
 
+    async fn handle_pause_for_public_network(
+        &self,
+        profile: gemacast_core::network::NetworkProfileInfo,
+        broadcaster: &mut BroadcasterState,
+    ) {
+        tracing::warn!(
+            "Pausing LAN broadcasting due to unapproved Public network: {:?}",
+            profile.name
+        );
+        self.is_broadcasting.store(false, Ordering::Relaxed);
+        self.allow_loopback_while_offline
+            .store(true, Ordering::Relaxed);
+
+        if let Some(tx) = broadcaster.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+
+        // Disconnect non-loopback (Wi-Fi LAN) devices while keeping USB ADB (127.0.0.1) alive.
+        let devices = self.registry.all_devices();
+        let mut remaining = 0usize;
+        for (device_id, device) in devices {
+            if device.addr.ip().is_loopback() {
+                remaining += 1;
+                continue;
+            }
+            self.registry.unregister(&device_id);
+            self.authorizer.revoke(&device_id, None);
+            self.authorizer.cancel_pending_for_device(&device_id);
+            self.device_auth.cancel_pending_for_device(&device_id);
+            self.notifier
+                .notify_disconnect(&device_id, Some(device.addr))
+                .await;
+            let _ = self.audio.unsubscribe(&device_id).await;
+            self.tray.notify_device_lost(device_id, device.addr);
+        }
+
+        if let Some(status) = self.auto_mute.sync_active_streams(remaining) {
+            self.tray.notify_output_routing_changed(status);
+        }
+        self.tray.notify_public_network_blocked(profile);
+    }
+
     async fn handle_stop_broadcasting(&self, broadcaster: &mut BroadcasterState) {
         tracing::info!("Executing StopBroadcasting command");
         self.is_broadcasting.store(false, Ordering::Relaxed);
+        self.allow_loopback_while_offline
+            .store(false, Ordering::Relaxed);
 
         if let Some(tx) = broadcaster.shutdown_tx.take() {
             let _ = tx.send(());
@@ -468,12 +559,13 @@ impl CommandHandler {
                             Some(virtual_dev.id.clone()),
                         ) {
                             Ok(status) => {
-                                let mut cfg = crate::config::load_config();
-                                cfg.pc_output_mode = PcOutputMode::SwitchOutputDevice;
-                                cfg.mute_pc_while_streaming = false;
-                                cfg.streaming_output_device_id = Some(virtual_dev.id.clone());
-                                cfg.pc_output_mode_user_configured = true;
-                                let _ = crate::config::save_config(&cfg);
+                                let target_id = virtual_dev.id.clone();
+                                let _ = crate::config::update_config(|cfg| {
+                                    cfg.pc_output_mode = PcOutputMode::SwitchOutputDevice;
+                                    cfg.mute_pc_while_streaming = false;
+                                    cfg.streaming_output_device_id = Some(target_id);
+                                    cfg.pc_output_mode_user_configured = true;
+                                });
 
                                 tray.notify_pc_config_updated(
                                     PcOutputMode::SwitchOutputDevice,
@@ -515,28 +607,22 @@ impl CommandHandler {
                 }
             }
 
-            // Publish fresh diagnostics snapshot so the new output device appears immediately.
-            let processes = DefaultProcessLister.list_processes();
-            let reader = PlatformOutputVolumeReader::new();
-            let routing_status = auto_mute.status();
-            let pc_output_volume = if routing_status.muted_by_app {
-                reader.read_ignoring_mute()
-            } else {
-                reader.read()
-            };
-            tray.notify_panel_snapshot(PanelSnapshot {
-                streamer_name,
-                streamer_id,
-                pc_certificate_fingerprint,
-                is_broadcasting: is_broadcasting.load(Ordering::Relaxed),
-                pc_output_volume,
-                output_routing_status: routing_status,
-                output_devices: auto_mute.list_output_devices(),
-                processes,
-                trusted_devices: trusted_devices.list(),
-                network_interfaces: collect_local_ipv4_interfaces(),
-                network_profile: gemacast_core::network::detect_network_profile(),
-            });
+            // Publish fresh diagnostics snapshot on blocking pool so the new output device appears immediately.
+            let broadcasting_now = is_broadcasting.load(Ordering::Relaxed);
+            if let Ok(snapshot) = tokio::task::spawn_blocking(move || {
+                collect_panel_snapshot(
+                    streamer_name,
+                    streamer_id,
+                    pc_certificate_fingerprint,
+                    broadcasting_now,
+                    &auto_mute,
+                    &trusted_devices,
+                )
+            })
+            .await
+            {
+                tray.notify_panel_snapshot(snapshot);
+            }
             tray.notify_vbcable_installing(false);
         });
     }
@@ -703,6 +789,8 @@ mod tests {
     ) -> CommandHandler {
         CommandHandler {
             is_broadcasting: Arc::new(AtomicBool::new(true)),
+            allow_loopback_while_offline: Arc::new(AtomicBool::new(false)),
+            approved_public_network: Arc::new(Mutex::new(None)),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
             pc_certificate_fingerprint: "abcdef0123456789".into(),
@@ -770,10 +858,51 @@ mod tests {
             .await;
 
         assert!(!handler.is_broadcasting.load(Ordering::Relaxed));
+        assert!(!handler.allow_loopback_while_offline.load(Ordering::Relaxed));
         let calls = audio.take_calls();
         assert_eq!(calls.len(), 1);
         assert!(
             matches!(&calls[0], AudioCall::Unsubscribe { device_id } if device_id.0 == "phone-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn pause_for_public_network_drops_lan_devices_but_preserves_adb_loopback() {
+        let registry = Arc::new(MockDeviceRegistry::with_device(
+            "lan-phone",
+            "192.168.1.20:9000",
+        ));
+        registry.register(
+            gemacast_core::domain::types::DiscoveredDevice::from_presence(
+                DeviceId("adb-phone".into()),
+                "ADB Phone".into(),
+                false,
+                "127.0.0.1:23556".parse().unwrap(),
+                Some(gemacast_core::domain::types::TransportType::Adb),
+            ),
+        );
+        let tray = Arc::new(MockTrayNotifier::new());
+        let audio = Arc::new(MockAudioController::new());
+        let notifier = Arc::new(MockDeviceNotifier::new());
+        let handler = make_handler(registry.clone(), tray, audio.clone(), notifier);
+
+        let mut broadcaster = BroadcasterState::default();
+        let profile = gemacast_core::network::NetworkProfileInfo {
+            name: Some("Cafe Free WiFi".into()),
+            category: gemacast_core::network::NetworkProfileCategory::Public,
+        };
+        handler
+            .handle(AppCommand::PauseForPublicNetwork(profile), &mut broadcaster)
+            .await;
+
+        assert!(!handler.is_broadcasting.load(Ordering::Relaxed));
+        assert!(handler.allow_loopback_while_offline.load(Ordering::Relaxed));
+        assert!(registry.get_addr(&DeviceId("lan-phone".into())).is_none());
+        assert!(registry.get_addr(&DeviceId("adb-phone".into())).is_some());
+        let calls = audio.take_calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            matches!(&calls[0], AudioCall::Unsubscribe { device_id } if device_id.0 == "lan-phone")
         );
     }
 

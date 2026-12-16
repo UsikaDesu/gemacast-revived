@@ -107,13 +107,28 @@ pub async fn scan_qr_code(
     {
         use std::time::{Duration, Instant};
 
-        super::native::call_native_start_qr_scan(&app)?;
+        let start_app = app.clone();
+        tokio::task::spawn_blocking(move || super::native::call_native_start_qr_scan(&start_app))
+            .await
+            .map_err(|e| format!("QR scan task failed: {e}"))??;
+
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let status = super::native::call_native_poll_qr_scan_result(&app)?;
+            let poll_app = app.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                super::native::call_native_poll_qr_scan_result(&poll_app)
+            })
+            .await
+            .map_err(|e| format!("QR scan poll task failed: {e}"))??;
+
             if status == "PENDING" {
                 if Instant::now() >= deadline {
+                    let cancel_app = app.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        super::native::call_native_cancel_qr_scan(&cancel_app)
+                    })
+                    .await;
                     return Ok(None);
                 }
                 continue;

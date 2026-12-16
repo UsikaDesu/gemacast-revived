@@ -87,6 +87,7 @@ fn unauthorized() -> Response {
 
 pub(crate) async fn handle_probe<P: ProcessLister + 'static>(
     State(state): State<ControlServerState<P>>,
+    axum::extract::ConnectInfo(PeerAddr(addr)): axum::extract::ConnectInfo<PeerAddr>,
     Json(req): Json<ProbeReq>,
 ) -> Json<PresenceResponse> {
     tracing::info!("HTTP POST /probe from {:?}", req.device_id);
@@ -103,6 +104,12 @@ pub(crate) async fn handle_probe<P: ProcessLister + 'static>(
         Ok(presence) => presence,
         Err(_) => state.build_presence(),
     };
+    if presence.is_offline
+        && addr.ip().is_loopback()
+        && state.allow_loopback_while_offline.load(Ordering::Relaxed)
+    {
+        presence.is_offline = false;
+    }
     presence.pc_certificate_fingerprint = Some(state.pc_certificate_fingerprint.clone());
 
     Json(presence)
@@ -121,7 +128,10 @@ pub(crate) async fn handle_connect<P: ProcessLister + 'static>(
         addr.ip(),
     ));
 
-    if !state.is_broadcasting.load(Ordering::Relaxed) {
+    let lan_online = state.is_broadcasting.load(Ordering::Relaxed);
+    let loopback_allowed =
+        addr.ip().is_loopback() && state.allow_loopback_while_offline.load(Ordering::Relaxed);
+    if !lan_online && !loopback_allowed {
         return control_error(
             StatusCode::FORBIDDEN,
             "streamer_offline",

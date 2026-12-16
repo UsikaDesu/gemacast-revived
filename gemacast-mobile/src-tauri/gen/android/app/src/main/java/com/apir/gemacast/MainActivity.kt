@@ -55,6 +55,7 @@ class MainActivity : TauriActivity() {
     private var pcIdentityConfirmationDialogKey: PcIdentityConfirmationKey? = null
     private val qrScanLock = Any()
     private var qrScanState: String = "IDLE"
+    private var qrScanStartedAtMs: Long = 0L
     private val qrScanLauncher =
             registerForActivityResult(ScanContract()) { result ->
                 val contents = result?.contents
@@ -533,22 +534,11 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    /**
-     * Finish this activity and drop its task record, then let the caller kill the process.
-     *
-     * Called from Rust while handling `ExitRequested`. Without it the process exits with the task
-     * record still in place, and because the activity is `launchMode="singleTask"` a relaunch can
-     * be routed into that stale record instead of starting cold. Removing the task also fires
-     * `GemaCastService.onTaskRemoved`, which is where the service's own teardown lives.
-     *
-     * Deliberately does not kill the process — Rust owns that, so there is exactly one place that
-     * ends the app.
-     */
     private fun launchZxingQrFallback() {
         val options =
                 ScanOptions().apply {
                     setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    setPrompt("Arahkan kamera ke QR Code di Gemacast PC")
+                    setPrompt("Point camera at Gemacast PC QR Code")
                     setBeepEnabled(false)
                     setOrientationLocked(false)
                     setBarcodeImageEnabled(false)
@@ -567,10 +557,13 @@ class MainActivity : TauriActivity() {
     fun startQrScan(): String {
         return try {
             synchronized(qrScanLock) {
-                if (qrScanState == "PENDING") {
+                val nowMs = SystemClock.elapsedRealtime()
+                val stalePending = qrScanState == "PENDING" && (nowMs - qrScanStartedAtMs) > 125_000L
+                if (qrScanState == "PENDING" && !stalePending) {
                     return "PENDING"
                 }
                 qrScanState = "PENDING"
+                qrScanStartedAtMs = nowMs
             }
             runOnUiThread {
                 try {
@@ -610,6 +603,7 @@ class MainActivity : TauriActivity() {
             e.printStackTrace()
             synchronized(qrScanLock) {
                 qrScanState = "IDLE"
+                qrScanStartedAtMs = 0L
             }
             "ERROR: ${e.message}"
         }
@@ -621,11 +615,32 @@ class MainActivity : TauriActivity() {
             val current = qrScanState
             if (current != "PENDING") {
                 qrScanState = "IDLE"
+                qrScanStartedAtMs = 0L
             }
             return current
         }
     }
 
+    @Keep
+    fun cancelQrScan(): String {
+        synchronized(qrScanLock) {
+            qrScanState = "IDLE"
+            qrScanStartedAtMs = 0L
+        }
+        return "IDLE"
+    }
+
+    /**
+     * Finish this activity and drop its task record, then let the caller kill the process.
+     *
+     * Called from Rust while handling `ExitRequested`. Without it the process exits with the task
+     * record still in place, and because the activity is `launchMode="singleTask"` a relaunch can
+     * be routed into that stale record instead of starting cold. Removing the task also fires
+     * `GemaCastService.onTaskRemoved`, which is where the service's own teardown lives.
+     *
+     * Deliberately does not kill the process — Rust owns that, so there is exactly one place that
+     * ends the app.
+     */
     @Keep
     fun finishAndRemoveAppTask(): String {
         return try {

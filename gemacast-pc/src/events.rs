@@ -74,6 +74,16 @@ impl UiEventSender {
         self.hwnd.store(hwnd, Ordering::Relaxed);
     }
 
+    /// Clear the stored Win32 `HWND` when the window is closing so background threads
+    /// never post messages to a destroyed handle.
+    #[cfg(windows)]
+    pub fn clear_window_handle(&self) {
+        self.hwnd.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(not(windows))]
+    pub fn clear_window_handle(&self) {}
+
     /// Restore and focus the native Win32 window (works even when hidden in the system tray).
     #[cfg(windows)]
     pub fn show_native_window(&self) {
@@ -133,6 +143,7 @@ impl UiEventSender {
                 | TrayEvent::MenuClicked(_)
                 | TrayEvent::ConnectionApproval { .. }
                 | TrayEvent::ConnectionApprovalResult { .. }
+                | TrayEvent::PublicNetworkBlocked(_)
                 | TrayEvent::PublicNetworkApprovalResult { .. }
                 | TrayEvent::DiscoveredDevice { .. }
                 | TrayEvent::DeviceLost { .. }
@@ -181,6 +192,8 @@ pub enum TrayEvent {
         response_tx: tokio::sync::oneshot::Sender<bool>,
         approved: bool,
     },
+    /// Background engine paused LAN broadcasting because an unapproved Public network was detected.
+    PublicNetworkBlocked(NetworkProfileInfo),
     /// User answered the explicit Public Wi-Fi safety confirmation dialog.
     PublicNetworkApprovalResult { network_key: String, approved: bool },
     /// A new version has been downloaded and is ready to install.
@@ -285,6 +298,11 @@ pub enum AppCommand {
     StopAllStreams,
     /// Begin broadcasting presence and accepting connections.
     StartBroadcasting,
+    /// Explicitly approve LAN broadcasting on a specific Public network name and start streaming.
+    ApprovePublicNetwork(String),
+    /// Background safety guard paused LAN broadcasting due to an unapproved Public network
+    /// while keeping USB ADB loopback connections operational.
+    PauseForPublicNetwork(NetworkProfileInfo),
     /// Stop broadcasting and unsubscribe all devices from audio.
     StopBroadcasting,
     /// Trigger a complete shutdown of the background engine.

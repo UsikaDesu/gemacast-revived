@@ -20,6 +20,10 @@ use crate::ports::process_lister::ProcessLister;
 pub struct ControlServerState<P: ProcessLister + 'static> {
     pub command_tx: mpsc::Sender<ControlCommand>,
     pub is_broadcasting: Arc<AtomicBool>,
+    /// When `true` (e.g. LAN broadcasting paused by Windows Public Wi-Fi guard),
+    /// loopback connections (`127.0.0.1` / USB ADB) remain allowed while non-loopback
+    /// LAN connections are still rejected with `streamer_offline`.
+    pub allow_loopback_while_offline: Arc<AtomicBool>,
     pub streamer_id: DeviceId,
     pub streamer_name: String,
     pub ws_connections: Arc<Mutex<HashMap<DeviceId, mpsc::Sender<WsEvent>>>>,

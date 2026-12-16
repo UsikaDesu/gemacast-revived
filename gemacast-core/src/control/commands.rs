@@ -52,19 +52,25 @@ pub enum ControlCommand {
     /// Phone sent its latest playback settings over WebSocket for PC UI sync.
     SyncPhoneSettings {
         device_id: DeviceId,
+        generation: SessionGeneration,
         settings: SyncedPhoneSettings,
     },
     /// Phone requested updating the PC's output routing mode/device over WebSocket.
     UpdatePcSettings {
         device_id: DeviceId,
+        generation: SessionGeneration,
         output_mode: String,
         target_device_id: Option<String>,
     },
     /// A phone's WebSocket connected and should receive the current PC settings snapshot.
-    RequestSettingsSync { device_id: DeviceId },
+    RequestSettingsSync {
+        device_id: DeviceId,
+        generation: SessionGeneration,
+    },
     /// Phone reported live playback buffer latency, jitter, and RTT over WebSocket.
     ReportPhoneTelemetry {
         device_id: DeviceId,
+        generation: SessionGeneration,
         telemetry: PhoneTelemetry,
     },
 }

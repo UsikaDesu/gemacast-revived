@@ -15,8 +15,13 @@ pub struct UpdateDownloader {
 
 impl Default for UpdateDownloader {
     fn default() -> Self {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            http_client: reqwest::Client::new(),
+            http_client,
             retry_policy: RetryPolicy::for_network_requests(),
         }
     }

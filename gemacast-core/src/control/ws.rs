@@ -28,6 +28,7 @@ pub async fn handle_ws<P: ProcessLister + 'static>(
         .command_tx
         .send(crate::control::ControlCommand::RequestSettingsSync {
             device_id: device_id.clone(),
+            generation,
         })
         .await;
 
@@ -188,6 +189,7 @@ async fn handle_ws_command<P: ProcessLister + 'static>(
                 .command_tx
                 .send(crate::control::ControlCommand::SyncPhoneSettings {
                     device_id: device_id.clone(),
+                    generation,
                     settings,
                 })
                 .await;
@@ -200,6 +202,7 @@ async fn handle_ws_command<P: ProcessLister + 'static>(
                 .command_tx
                 .send(crate::control::ControlCommand::UpdatePcSettings {
                     device_id: device_id.clone(),
+                    generation,
                     output_mode,
                     target_device_id,
                 })
@@ -211,6 +214,7 @@ async fn handle_ws_command<P: ProcessLister + 'static>(
                     .command_tx
                     .try_send(crate::control::ControlCommand::ReportPhoneTelemetry {
                         device_id: device_id.clone(),
+                        generation,
                         telemetry,
                     });
         }
@@ -244,6 +248,7 @@ mod tests {
         let state = ControlServerState {
             command_tx,
             is_broadcasting: Arc::new(AtomicBool::new(true)),
+            allow_loopback_while_offline: Arc::new(AtomicBool::new(false)),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "PC".into(),
             ws_connections,

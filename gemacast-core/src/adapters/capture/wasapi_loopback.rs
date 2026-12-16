@@ -717,10 +717,21 @@ pub unsafe fn get_audio_process_list() -> Result<std::collections::HashMap<u32, 
                 IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDevice,
                 IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
             },
-            System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            System::Com::{
+                CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+            },
         };
 
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+
+        let _com = ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
 
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -743,23 +754,31 @@ pub unsafe fn get_audio_process_list() -> Result<std::collections::HashMap<u32, 
             .map_err(AudioError::WindowsApi)?;
 
         for i in 0..session_count {
-            let session: IAudioSessionControl = session_enumerator
-                .GetSession(i)
-                .map_err(AudioError::WindowsApi)?;
+            // Skip any transient/dying session rather than aborting the entire enumeration.
+            let Ok(session): Result<IAudioSessionControl, _> = session_enumerator.GetSession(i)
+            else {
+                continue;
+            };
 
-            let state = session.GetState().map_err(AudioError::WindowsApi)?;
+            let Ok(state) = session.GetState() else {
+                continue;
+            };
             if state == AudioSessionStateExpired {
                 continue;
             }
 
-            let session2: IAudioSessionControl2 = session.cast().map_err(AudioError::WindowsApi)?;
+            let Ok(session2): Result<IAudioSessionControl2, _> = session.cast() else {
+                continue;
+            };
 
             // Skip Windows "System Sounds" session (often owned by explorer.exe or PID 0).
             if session2.IsSystemSoundsSession() == S_OK {
                 continue;
             }
 
-            let pid = session2.GetProcessId().map_err(AudioError::WindowsApi)?;
+            let Ok(pid) = session2.GetProcessId() else {
+                continue;
+            };
             if pid == 0 {
                 continue;
             }

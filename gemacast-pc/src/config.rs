@@ -10,6 +10,11 @@ use gemacast_core::adapters::output_volume::OutputDeviceInfo;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static CONFIG_IO_LOCK: Mutex<()> = Mutex::new(());
+static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::auto_mute::{PcOutputMode, find_preferred_virtual_output};
 
@@ -138,8 +143,7 @@ pub fn pc_identity_cert_path() -> PathBuf {
     config_path().with_file_name("pc-identity-cert.der")
 }
 
-/// Load config from disk, falling back to defaults on any error.
-pub fn load_config() -> UserConfig {
+fn load_config_unlocked() -> UserConfig {
     let path = config_path();
     match std::fs::read_to_string(&path) {
         Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
@@ -147,10 +151,7 @@ pub fn load_config() -> UserConfig {
     }
 }
 
-/// Save config to disk atomically (write to temp file, then rename).
-///
-/// Creates parent directories if they don't exist.
-pub fn save_config(config: &UserConfig) -> io::Result<()> {
+fn save_config_unlocked(config: &UserConfig) -> io::Result<()> {
     let path = config_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -159,12 +160,45 @@ pub fn save_config(config: &UserConfig) -> io::Result<()> {
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-    // Atomic write: write to a sibling temp file, then rename.
-    let tmp_path = path.with_extension("json.tmp");
+    // Atomic write using a unique sibling temp file to prevent concurrent rename races.
+    let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
     std::fs::write(&tmp_path, json.as_bytes())?;
-    std::fs::rename(&tmp_path, &path)?;
+    if let Err(err) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
 
     Ok(())
+}
+
+/// Load config from disk, falling back to defaults on any error.
+pub fn load_config() -> UserConfig {
+    let _guard = CONFIG_IO_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    load_config_unlocked()
+}
+
+/// Save config to disk atomically (write to unique temp file, then rename).
+///
+/// Creates parent directories if they don't exist.
+pub fn save_config(config: &UserConfig) -> io::Result<()> {
+    let _guard = CONFIG_IO_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    save_config_unlocked(config)
+}
+
+/// Atomically load, mutate, and save `config.json` under the process-wide config lock.
+pub fn update_config(mutate: impl FnOnce(&mut UserConfig)) -> io::Result<UserConfig> {
+    let _guard = CONFIG_IO_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cfg = load_config_unlocked();
+    mutate(&mut cfg);
+    save_config_unlocked(&cfg)?;
+    Ok(cfg)
 }
 
 #[cfg(test)]

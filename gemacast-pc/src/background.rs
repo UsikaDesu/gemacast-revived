@@ -33,6 +33,7 @@ use crate::trusted_devices::TrustedDeviceStore;
 
 struct PcPresenceProvider {
     is_broadcasting: Arc<AtomicBool>,
+    allow_loopback_while_offline: Arc<AtomicBool>,
     streamer_id: DeviceId,
     streamer_name: String,
 }
@@ -41,6 +42,9 @@ impl PresenceProvider for PcPresenceProvider {
     fn is_broadcasting(&self) -> bool {
         self.is_broadcasting
             .load(std::sync::atomic::Ordering::Relaxed)
+            || self
+                .allow_loopback_while_offline
+                .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn streamer_id(&self) -> DeviceId {
@@ -52,7 +56,12 @@ impl PresenceProvider for PcPresenceProvider {
     }
 }
 
-pub fn spawn_background_engine(ui_sender: UiEventSender, command_rx: mpsc::Receiver<AppCommand>) {
+pub fn spawn_background_engine(
+    ui_sender: UiEventSender,
+    command_tx: mpsc::Sender<AppCommand>,
+    command_rx: mpsc::Receiver<AppCommand>,
+    initial_public_blocked: bool,
+) {
     std::thread::spawn(move || {
         tracing::info!("Spawning background engine runtime...");
         let rt = match build_tokio_runtime(&ui_sender) {
@@ -61,7 +70,7 @@ pub fn spawn_background_engine(ui_sender: UiEventSender, command_rx: mpsc::Recei
         };
 
         rt.block_on(async {
-            run_background_tasks(ui_sender, command_rx).await;
+            run_background_tasks(ui_sender, command_tx, command_rx, initial_public_blocked).await;
         });
     });
 }
@@ -87,9 +96,14 @@ fn build_tokio_runtime(ui_sender: &UiEventSender) -> Option<tokio::runtime::Runt
     }
 }
 
-async fn run_background_tasks(ui_sender: UiEventSender, command_rx: mpsc::Receiver<AppCommand>) {
-    let result = BackgroundEngine::new(ui_sender)
-        .create_channels(command_rx)
+async fn run_background_tasks(
+    ui_sender: UiEventSender,
+    command_tx: mpsc::Sender<AppCommand>,
+    command_rx: mpsc::Receiver<AppCommand>,
+    initial_public_blocked: bool,
+) {
+    let result = BackgroundEngine::new(ui_sender, initial_public_blocked)
+        .create_channels(command_tx, command_rx)
         .create_adapters()
         .init_infrastructure()
         .await;
@@ -103,6 +117,8 @@ async fn run_background_tasks(ui_sender: UiEventSender, command_rx: mpsc::Receiv
 struct BackgroundEngine {
     registry: Arc<SharedMapDeviceRegistry>,
     is_broadcasting: Arc<AtomicBool>,
+    allow_loopback_while_offline: Arc<AtomicBool>,
+    approved_public_network: Arc<Mutex<Option<String>>>,
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
@@ -110,10 +126,12 @@ struct BackgroundEngine {
 }
 
 impl BackgroundEngine {
-    fn new(ui_sender: UiEventSender) -> Self {
+    fn new(ui_sender: UiEventSender, initial_public_blocked: bool) -> Self {
         Self {
             registry: Arc::new(SharedMapDeviceRegistry::new()),
-            is_broadcasting: Arc::new(AtomicBool::new(true)),
+            is_broadcasting: Arc::new(AtomicBool::new(!initial_public_blocked)),
+            allow_loopback_while_offline: Arc::new(AtomicBool::new(initial_public_blocked)),
+            approved_public_network: Arc::new(Mutex::new(None)),
             ws_connections: Arc::new(Mutex::new(Default::default())),
             authorizer: SessionAuthorizer::default(),
             trusted_devices: TrustedDeviceStore::load_default(),
@@ -121,7 +139,11 @@ impl BackgroundEngine {
         }
     }
 
-    fn create_channels(self, command_rx: mpsc::Receiver<AppCommand>) -> EngineWithChannels {
+    fn create_channels(
+        self,
+        command_tx: mpsc::Sender<AppCommand>,
+        command_rx: mpsc::Receiver<AppCommand>,
+    ) -> EngineWithChannels {
         let (presence_tx, presence_rx) = mpsc::channel(8);
         let (inbound_control_tx, inbound_control_rx) = mpsc::channel(32);
         let (control_command_tx, control_command_rx) = mpsc::channel::<ControlCommand>(32);
@@ -134,10 +156,13 @@ impl BackgroundEngine {
         EngineWithChannels {
             registry: self.registry,
             is_broadcasting: self.is_broadcasting,
+            allow_loopback_while_offline: self.allow_loopback_while_offline,
+            approved_public_network: self.approved_public_network,
             ws_connections: self.ws_connections,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
             ui_sender: self.ui_sender,
+            command_tx,
             command_rx,
             presence_tx,
             presence_rx,
@@ -158,11 +183,14 @@ impl BackgroundEngine {
 struct EngineWithChannels {
     registry: Arc<SharedMapDeviceRegistry>,
     is_broadcasting: Arc<AtomicBool>,
+    allow_loopback_while_offline: Arc<AtomicBool>,
+    approved_public_network: Arc<Mutex<Option<String>>>,
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
     ui_sender: UiEventSender,
 
+    command_tx: mpsc::Sender<AppCommand>,
     command_rx: mpsc::Receiver<AppCommand>,
     presence_tx: mpsc::Sender<(ControlMessage, SocketAddr)>,
     presence_rx: mpsc::Receiver<(ControlMessage, SocketAddr)>,
@@ -194,10 +222,13 @@ impl EngineWithChannels {
         EngineWithAdapters {
             registry: self.registry,
             is_broadcasting: self.is_broadcasting,
+            allow_loopback_while_offline: self.allow_loopback_while_offline,
+            approved_public_network: self.approved_public_network,
             ws_connections: self.ws_connections,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
             ui_sender: self.ui_sender,
+            command_tx: self.command_tx,
             command_rx: self.command_rx,
             presence_tx: self.presence_tx,
             presence_rx: self.presence_rx,
@@ -221,11 +252,14 @@ impl EngineWithChannels {
 struct EngineWithAdapters {
     registry: Arc<SharedMapDeviceRegistry>,
     is_broadcasting: Arc<AtomicBool>,
+    allow_loopback_while_offline: Arc<AtomicBool>,
+    approved_public_network: Arc<Mutex<Option<String>>>,
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
     ui_sender: UiEventSender,
 
+    command_tx: mpsc::Sender<AppCommand>,
     command_rx: mpsc::Receiver<AppCommand>,
     presence_tx: mpsc::Sender<(ControlMessage, SocketAddr)>,
     presence_rx: mpsc::Receiver<(ControlMessage, SocketAddr)>,
@@ -304,6 +338,7 @@ impl EngineWithAdapters {
         let control_state = ControlServerState {
             command_tx: self.control_command_tx,
             is_broadcasting: self.is_broadcasting.clone(),
+            allow_loopback_while_offline: self.allow_loopback_while_offline.clone(),
             streamer_id: streamer_id.clone(),
             streamer_name: device_name.clone(),
             ws_connections: self.ws_connections.clone(),
@@ -329,6 +364,7 @@ impl EngineWithAdapters {
 
         let presence_provider = Arc::new(PcPresenceProvider {
             is_broadcasting: self.is_broadcasting.clone(),
+            allow_loopback_while_offline: self.allow_loopback_while_offline.clone(),
             streamer_id: streamer_id.clone(),
             streamer_name: device_name.clone(),
         });
@@ -336,10 +372,13 @@ impl EngineWithAdapters {
         Some(EngineReady {
             registry: self.registry,
             is_broadcasting: self.is_broadcasting,
+            allow_loopback_while_offline: self.allow_loopback_while_offline,
+            approved_public_network: self.approved_public_network,
             ws_connections: self.ws_connections,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,
             ui_sender: self.ui_sender,
+            command_tx: self.command_tx,
             command_rx: self.command_rx,
             presence_rx: self.presence_rx,
             inbound_control_tx: self.inbound_control_tx,
@@ -369,12 +408,15 @@ impl EngineWithAdapters {
 struct EngineReady {
     registry: Arc<SharedMapDeviceRegistry>,
     is_broadcasting: Arc<AtomicBool>,
+    allow_loopback_while_offline: Arc<AtomicBool>,
+    approved_public_network: Arc<Mutex<Option<String>>>,
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
     #[allow(dead_code)]
     ui_sender: UiEventSender,
 
+    command_tx: mpsc::Sender<AppCommand>,
     command_rx: mpsc::Receiver<AppCommand>,
     presence_rx: mpsc::Receiver<(ControlMessage, SocketAddr)>,
     inbound_control_tx: mpsc::Sender<(ControlMessage, SocketAddr)>,
@@ -560,7 +602,9 @@ impl EngineReady {
         );
 
         let handler = Arc::new(command_handler::CommandHandler {
-            is_broadcasting: self.is_broadcasting,
+            is_broadcasting: self.is_broadcasting.clone(),
+            allow_loopback_while_offline: self.allow_loopback_while_offline.clone(),
+            approved_public_network: self.approved_public_network.clone(),
             streamer_id,
             streamer_name,
             pc_certificate_fingerprint,
@@ -575,7 +619,47 @@ impl EngineReady {
             ws_connections: self.ws_connections.clone(),
         });
 
-        handler.publish_snapshot();
+        handler.publish_snapshot_async().await;
+
+        // Background Public Wi-Fi monitor: enforces LAN pause immediately even when
+        // the desktop window is hidden in the system tray (where egui::update() sleeps).
+        let net_broadcasting = self.is_broadcasting.clone();
+        let net_allow_loopback = self.allow_loopback_while_offline.clone();
+        let net_approved = self.approved_public_network.clone();
+        let net_cmd_tx = self.command_tx.clone();
+        set.spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(4));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Ok(profile) =
+                    tokio::task::spawn_blocking(gemacast_core::network::detect_network_profile)
+                        .await
+                else {
+                    continue;
+                };
+                if profile.is_public() {
+                    let net_key = profile
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "Jaringan Publik".to_string());
+                    let is_approved = net_approved
+                        .lock()
+                        .ok()
+                        .is_some_and(|guard| guard.as_deref() == Some(net_key.as_str()));
+                    if !is_approved && net_broadcasting.load(std::sync::atomic::Ordering::Relaxed) {
+                        net_broadcasting.store(false, std::sync::atomic::Ordering::Relaxed);
+                        net_allow_loopback.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let _ = net_cmd_tx
+                            .send(AppCommand::PauseForPublicNetwork(profile))
+                            .await;
+                    }
+                } else if let Ok(mut guard) = net_approved.lock() {
+                    *guard = None;
+                }
+            }
+        });
 
         let (engine_shutdown_tx, mut engine_shutdown_rx) = tokio::sync::oneshot::channel();
         command_handler::spawn_command_handler(
@@ -621,8 +705,10 @@ impl EngineReady {
             while set.join_next().await.is_some() {}
         }
 
-        kill_adb_server().await;
+        // Always restore PC audio output / mute state BEFORE stopping external ADB
+        // so a slow or hanging `adb kill-server` can never skip audio restoration.
         let _ = auto_mute.restore_on_shutdown();
+        kill_adb_server().await;
 
         self.tray.notify_shutdown_complete();
 

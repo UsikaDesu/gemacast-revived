@@ -244,6 +244,7 @@ impl AudioService {
 
         self.clear_ws_control().await;
         self.session.stop_session().await;
+        self.notifier.clear_phone_telemetry();
 
         *self.cached_link_pair.lock().unwrap() = None;
 
@@ -271,6 +272,7 @@ impl AudioService {
     ) -> Result<(), String> {
         tracing::info!("[AudioService] Pause playback");
         self.session.pause_playback().await?;
+        self.notifier.clear_phone_telemetry();
 
         self.platform.sync_service(PlaybackState::Paused, false);
         Ok(())
@@ -281,6 +283,7 @@ impl AudioService {
         self.stop_link_recovery();
         self.clear_ws_control().await;
         self.session.stop_session().await;
+        self.notifier.clear_phone_telemetry();
 
         *self.cached_link_pair.lock().unwrap() = None;
 
@@ -292,6 +295,7 @@ impl AudioService {
 
     pub fn notify_streaming_stopped(&self) {
         self.stop_link_recovery();
+        self.notifier.clear_phone_telemetry();
         self.is_streaming.store(false, Ordering::Relaxed);
         self.platform.set_streaming_flag(false);
         self.platform.sync_service(PlaybackState::Stopped, false);
@@ -597,6 +601,8 @@ impl AudioService {
                 let mut telemetry_tick =
                     tokio::time::interval(std::time::Duration::from_millis(500));
                 telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Consume immediate tick 0 so stale pre-session telemetry is never sent.
+                telemetry_tick.tick().await;
 
                 loop {
                     tokio::select! {

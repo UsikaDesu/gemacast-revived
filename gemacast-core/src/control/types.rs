@@ -187,7 +187,9 @@ pub struct SyncedPcSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneTelemetry {
+    #[serde(default)]
     pub buffer_ms: f32,
+    #[serde(default)]
     pub jitter_ms: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtt_ms: Option<f32>,

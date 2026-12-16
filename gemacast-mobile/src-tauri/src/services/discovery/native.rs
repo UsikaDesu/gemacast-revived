@@ -256,6 +256,11 @@ pub fn call_native_poll_qr_scan_result(app: &tauri::AppHandle) -> Result<String,
     call_native_string_method(app, "pollQrScanResult", None)
 }
 
+pub fn call_native_cancel_qr_scan(app: &tauri::AppHandle) -> Result<(), String> {
+    let _ = call_native_string_method(app, "cancelQrScan", None)?;
+    Ok(())
+}
+
 /// Ask Android to finish the activity and drop its task record, on the way out.
 ///
 /// Bounded wait rather than [`call_native_string_method`]'s blocking `recv()`: this
