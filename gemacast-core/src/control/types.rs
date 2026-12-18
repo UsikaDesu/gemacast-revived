@@ -164,6 +164,9 @@ pub struct SyncedPhoneSettings {
     pub exclusive_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_supported: Option<bool>,
+    /// Phone hardware media volume (`0.0..=1.0`, Android `AudioManager.STREAM_MUSIC`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_volume: Option<f32>,
 }
 
 /// PC-side output routing settings synchronized in real time to connected phones.
@@ -448,6 +451,7 @@ mod tests {
                 match_pc_volume: Some(true),
                 exclusive_mode: Some(false),
                 exclusive_supported: Some(false),
+                media_volume: Some(0.65),
             });
             let json = serde_json::to_string(&cmd).unwrap();
             let parsed: WsCommand = serde_json::from_str(&json).unwrap();
@@ -459,6 +463,7 @@ mod tests {
                     && s.match_pc_volume == Some(true)
                     && s.exclusive_mode == Some(false)
                     && s.exclusive_supported == Some(false)
+                    && s.media_volume == Some(0.65)
             ));
         }
 
@@ -512,6 +517,18 @@ mod tests {
                     && (t.jitter_ms - 2.3).abs() < 0.01
                     && t.rtt_ms == Some(4.8)
             ));
+        }
+
+        #[test]
+        fn synced_phone_settings_media_volume_should_round_trip() {
+            let settings = SyncedPhoneSettings {
+                media_volume: Some(0.75),
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains("\"mediaVolume\":0.75"), "got: {json}");
+            let parsed: SyncedPhoneSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed.media_volume, Some(0.75));
         }
     }
 }

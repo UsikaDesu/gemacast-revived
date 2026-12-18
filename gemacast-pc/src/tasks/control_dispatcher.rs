@@ -299,12 +299,20 @@ impl ControlDispatcher {
                 let result = match result {
                     Err(error) => Err(error),
                     Ok(()) => {
+                        let active_ids: std::collections::HashSet<DeviceId> = self
+                            .registry
+                            .all_devices()
+                            .into_iter()
+                            .map(|(id, _)| id)
+                            .collect();
                         if let Some(VerifiedDeviceIdentity { public_key, .. }) = identity_to_trust
-                            && let Err(error) = self.trusted_devices.trust(
-                                device_id.clone(),
-                                device_name,
-                                public_key,
-                            )
+                            && let Err(error) =
+                                self.trusted_devices.trust_and_prune_offline_same_name(
+                                    device_id.clone(),
+                                    device_name.clone(),
+                                    public_key,
+                                    &active_ids,
+                                )
                         {
                             let _ = unregister_device(
                                 self.registry.as_ref(),
@@ -316,6 +324,7 @@ impl ControlDispatcher {
                             .await;
                             Err(format!("failed to remember the approved device: {error}"))
                         } else {
+                            self.trusted_devices.touch(&device_id, &device_name);
                             self.authorizer.commit(pending_session).map(
                                 |(session_token, session_generation)| PresenceResponse {
                                     device_id: self.streamer_id.clone(),

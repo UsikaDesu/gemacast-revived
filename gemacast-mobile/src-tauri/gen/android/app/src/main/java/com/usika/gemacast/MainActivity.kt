@@ -1,10 +1,11 @@
-package com.usikadesu.gemacast
+package com.usika.gemacast
 
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -34,6 +35,7 @@ import java.security.KeyStore
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -628,6 +630,57 @@ class MainActivity : TauriActivity() {
             qrScanStartedAtMs = 0L
         }
         return "IDLE"
+    }
+
+    @Keep
+    fun getMediaVolume(): String {
+        return try {
+            val audioManager =
+                    getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            ?: return "ERROR: AudioManager unavailable"
+            val min =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+                    } else {
+                        0
+                    }
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val span = (max - min).coerceAtLeast(1)
+            val normalized = ((current - min).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            String.format(Locale.US, "%.4f", normalized)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            "ERROR: ${e.message}"
+        }
+    }
+
+    @Keep
+    fun setMediaVolume(levelStr: String): String {
+        return try {
+            val target =
+                    levelStr.trim().toFloatOrNull() ?: return "ERROR: Invalid media volume value"
+            val clamped = target.coerceIn(0f, 1f)
+            val audioManager =
+                    getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            ?: return "ERROR: AudioManager unavailable"
+            val min =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+                    } else {
+                        0
+                    }
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val span = (max - min).coerceAtLeast(1)
+            val index = (min + Math.round(clamped * span)).coerceIn(min, max)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+            val actual = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val actualNormalized = ((actual - min).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            String.format(Locale.US, "%.4f", actualNormalized)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            "ERROR: ${e.message}"
+        }
     }
 
     /**

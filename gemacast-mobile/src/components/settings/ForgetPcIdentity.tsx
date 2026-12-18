@@ -11,6 +11,11 @@ type PairedPcListViewProps = {
   onForget: () => void;
 };
 
+function formatShortPcId(deviceId: string): string {
+  const stripped = deviceId.startsWith('PC_') ? deviceId.slice(3) : deviceId;
+  return stripped.slice(0, 8);
+}
+
 export function PairedPcListView({
   pairedPcs,
   selectedPc,
@@ -29,24 +34,42 @@ export function PairedPcListView({
           role="list"
           aria-label="Paired PCs"
         >
-          {pairedPcs.map((pc) => (
-            <div
-              key={pc.deviceId}
-              className="flex items-start justify-between gap-3 text-sm"
-              role="listitem"
-            >
-              <span className="min-w-0 flex-1 wrap-anywhere leading-snug">{pc.deviceName}</span>
-              <button
-                type="button"
-                className="shrink-0 rounded-default p-2 text-muted-foreground hover:bg-muted hover:text-status-lost"
-                title={`Forget ${pc.deviceName}`}
-                aria-label={`Forget ${pc.deviceName}`}
-                onClick={() => onSelect(pc)}
+          {pairedPcs.map((pc) => {
+            const isConnected = pc.deviceId === connectedPcId;
+            const showShortId = pc.deviceName !== pc.deviceId;
+            return (
+              <div
+                key={pc.deviceId}
+                className="flex items-start justify-between gap-3 text-sm"
+                role="listitem"
               >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
+                <div className="min-w-0 flex-1">
+                  <span className="min-w-0 flex-1 wrap-anywhere leading-snug">{pc.deviceName}</span>
+                  {(showShortId || isConnected) && (
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground/75">
+                      {showShortId && (
+                        <span className="font-mono">#{formatShortPcId(pc.deviceId)}</span>
+                      )}
+                      {isConnected && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+                          Connected
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="shrink-0 rounded-default p-2 text-muted-foreground hover:bg-muted hover:text-status-lost"
+                  title={`Forget ${pc.deviceName}`}
+                  aria-label={`Forget ${pc.deviceName}`}
+                  onClick={() => onSelect(pc)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
       <ConfirmDialog

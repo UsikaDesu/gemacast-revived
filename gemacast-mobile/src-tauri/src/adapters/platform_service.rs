@@ -84,6 +84,18 @@ impl PlatformService for NativePlatformService {
             tracing::warn!("could not update the streaming state: {error}");
         }
     }
+
+    fn get_media_volume(&self) -> Result<Option<f32>, String> {
+        self.platform
+            .get_media_volume()
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_media_volume(&self, level: f32) -> Result<Option<f32>, String> {
+        self.platform
+            .set_media_volume(level)
+            .map_err(|error| error.to_string())
+    }
 }
 
 pub struct PlatformDeviceAuthSigner {

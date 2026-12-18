@@ -166,7 +166,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
         list.push(streamer);
       }
       if (connectedStreamer?.deviceId === streamer.deviceId) {
-        connectedStreamer = streamer;
+        connectedStreamer = {
+          ...streamer,
+          // Preserve the active connection IP if a background broadcast arrives from another NIC.
+          addr: connectedStreamer.addr || streamer.addr,
+        };
       }
       set({ discoveredStreamers: list, connectedStreamer, lastConnectedStreamer });
       if (

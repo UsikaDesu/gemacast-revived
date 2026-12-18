@@ -114,8 +114,26 @@ pub fn stroke(width: f32, color: Color32) -> Stroke {
     Stroke { width, color }
 }
 
-/// Load a crisp native sans-serif system font (Segoe UI on Windows, etc.) when available,
-/// falling back cleanly to `egui`'s bundled fonts.
+/// Validate SFNT / TrueType Collection magic header so `epaint`/`ab_glyph` never panics
+/// on malformed or unsupported font files.
+fn is_supported_font_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    matches!(
+        &bytes[..4],
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"ttcf" | b"true"
+    )
+}
+
+fn load_valid_font(path: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    is_supported_font_bytes(&bytes).then_some(bytes)
+}
+
+/// Load a crisp native sans-serif system font (Segoe UI on Windows, etc.) plus
+/// Unicode/CJK/Symbol fallback fonts so non-Latin Wi-Fi SSIDs, device names, and paths
+/// render cleanly instead of missing-glyph (`□`) boxes.
 pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
@@ -137,7 +155,7 @@ pub fn configure_fonts(ctx: &egui::Context) {
     };
 
     for path in proportional_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Some(bytes) = load_valid_font(path) {
             fonts
                 .font_data
                 .insert("system_sans".to_owned(), FontData::from_owned(bytes).into());
@@ -162,7 +180,7 @@ pub fn configure_fonts(ctx: &egui::Context) {
     };
 
     for path in mono_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Some(bytes) = load_valid_font(path) {
             fonts
                 .font_data
                 .insert("system_mono".to_owned(), FontData::from_owned(bytes).into());
@@ -172,6 +190,83 @@ pub fn configure_fonts(ctx: &egui::Context) {
                 .or_default()
                 .insert(0, "system_mono".to_owned());
             break;
+        }
+    }
+
+    // Fallback script groups: load the first available font from each group and append
+    // to both Proportional and Monospace so Latin typography stays untouched while CJK,
+    // Hangul, Thai, Indic, and Unicode symbols (common in Wi-Fi SSIDs) render cleanly.
+    let fallback_groups: &[(&str, &[&str])] = if cfg!(target_os = "windows") {
+        &[
+            ("fallback_symbol", &[r"C:\Windows\Fonts\seguisym.ttf"]),
+            (
+                "fallback_cjk",
+                &[
+                    r"C:\Windows\Fonts\msyh.ttc",
+                    r"C:\Windows\Fonts\YuGothM.ttc",
+                    r"C:\Windows\Fonts\meiryo.ttc",
+                    r"C:\Windows\Fonts\simsun.ttc",
+                ],
+            ),
+            ("fallback_kr", &[r"C:\Windows\Fonts\malgun.ttf"]),
+            ("fallback_sea", &[r"C:\Windows\Fonts\LeelawUI.ttf"]),
+            (
+                "fallback_multi",
+                &[
+                    r"C:\Windows\Fonts\SansSerifCollection.ttf",
+                    r"C:\Windows\Fonts\Nirmala.ttc",
+                    r"C:\Windows\Fonts\Nirmala.ttf",
+                ],
+            ),
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            (
+                "fallback_cjk",
+                &[
+                    "/System/Library/Fonts/PingFang.ttc",
+                    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                ],
+            ),
+            (
+                "fallback_kr",
+                &["/System/Library/Fonts/AppleSDGothicNeo.ttc"],
+            ),
+        ]
+    } else {
+        &[
+            (
+                "fallback_cjk",
+                &[
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                ],
+            ),
+            (
+                "fallback_symbol",
+                &["/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"],
+            ),
+        ]
+    };
+
+    for (key, candidates) in fallback_groups {
+        for path in *candidates {
+            if let Some(bytes) = load_valid_font(path) {
+                fonts
+                    .font_data
+                    .insert((*key).to_owned(), FontData::from_owned(bytes).into());
+                fonts
+                    .families
+                    .entry(FontFamily::Proportional)
+                    .or_default()
+                    .push((*key).to_owned());
+                fonts
+                    .families
+                    .entry(FontFamily::Monospace)
+                    .or_default()
+                    .push((*key).to_owned());
+                break;
+            }
         }
     }
 

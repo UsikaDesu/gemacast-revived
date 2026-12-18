@@ -1,7 +1,7 @@
-package com.usikadesu.gemacast
+package com.usika.gemacast
 
-import com.usikadesu.gemacast.TetherClassifier.Iface
-import com.usikadesu.gemacast.TetherClassifier.Tether
+import com.usika.gemacast.TetherClassifier.Iface
+import com.usika.gemacast.TetherClassifier.Tether
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

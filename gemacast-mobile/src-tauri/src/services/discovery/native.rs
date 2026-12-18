@@ -261,6 +261,34 @@ pub fn call_native_cancel_qr_scan(app: &tauri::AppHandle) -> Result<(), String> 
     Ok(())
 }
 
+pub fn call_native_get_media_volume(app: &tauri::AppHandle) -> Result<f32, String> {
+    let raw = call_native_string_method(app, "getMediaVolume", None)?;
+    let parsed = raw
+        .trim()
+        .parse::<f32>()
+        .map_err(|error| format!("invalid media volume '{raw}': {error}"))?;
+    if !parsed.is_finite() {
+        return Err(format!("non-finite media volume '{raw}'"));
+    }
+    Ok(parsed.clamp(0.0, 1.0))
+}
+
+pub fn call_native_set_media_volume(app: &tauri::AppHandle, level: f32) -> Result<f32, String> {
+    if !level.is_finite() {
+        return Err("media volume must be finite".to_string());
+    }
+    let clamped = level.clamp(0.0, 1.0);
+    let raw = call_native_string_method(app, "setMediaVolume", Some(format!("{clamped:.4}")))?;
+    let parsed = raw
+        .trim()
+        .parse::<f32>()
+        .map_err(|error| format!("invalid media volume '{raw}': {error}"))?;
+    if !parsed.is_finite() {
+        return Err(format!("non-finite media volume '{raw}'"));
+    }
+    Ok(parsed.clamp(0.0, 1.0))
+}
+
 /// Ask Android to finish the activity and drop its task record, on the way out.
 ///
 /// Bounded wait rather than [`call_native_string_method`]'s blocking `recv()`: this

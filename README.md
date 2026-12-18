@@ -41,14 +41,14 @@ Building on the original Gemacast architecture, this fork adds:
 - **Real-Time Bidirectional Settings Sync (PC <-> Android)**:
   - Audio Source, Bitrate (Opus / Raw PCM), Buffer Preset, Audio Gain (`-24 dB` to `+12 dB`), Match Volume With PC, Exclusive Mode (safely guarded per device capability), and PC Output Mode / Target Device stay synchronized in real time over encrypted WSS.
 - **Self-Contained Fork Releases & Package Isolation**:
-  - Uses dedicated Android package ID (`com.usikadesu.gemacast`) and isolated Windows MSI installer (`Gemacast Revived`) so it can coexist cleanly with upstream Gemacast, with automated Windows + Android GitHub Releases and in-app `updater.json` support.
+  - Uses dedicated Android package ID (`com.usika.gemacast`) and isolated Windows MSI installer (`Gemacast Revived`) so it can coexist cleanly with upstream Gemacast, with automated Windows + Android GitHub Releases and in-app `updater.json` support.
 
 ## Platforms
 
 | Platform | Status in `v0.7.0` | Audio implementation |
 | --- | --- | --- |
 | Windows 10/11 (x64) | **Officially supported & tested** | WASAPI desktop and per-process capture, automatic output routing (`IPolicyConfig`), native desktop UI; cpal fallback |
-| Android 8.0+ (API 26) | **Officially supported & tested** | Native playback through Oboe (`com.usikadesu.gemacast`) |
+| Android 8.0+ (API 26) | **Officially supported & tested** | Native playback through Oboe (`com.usika.gemacast`) |
 | Linux / macOS | *Inherited from upstream — untested in this fork* | PipeWire / ScreenCaptureKit / cpal (no prebuilt release binaries in v0.7.0) |
 
 ## Getting Started & Downloads

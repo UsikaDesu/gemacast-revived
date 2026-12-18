@@ -31,7 +31,7 @@ connection.
 | PC application | Tray, device registry, background tasks | [UI loop](gemacast-pc/src/app.rs), [composition root](gemacast-pc/src/background.rs) |
 | Mobile native | Tauri commands, services, platform integration | [Composition root](gemacast-mobile/src-tauri/src/lib.rs), [services](gemacast-mobile/src-tauri/src/services/) |
 | Mobile interface | React views, controllers, Zustand stores | [Application controller](gemacast-mobile/src/controllers/application-controller.ts), [native bridge](gemacast-mobile/src/core/tauri-bridge.ts) |
-| Android integration | Activity, foreground service, JNI | [Kotlin sources](gemacast-mobile/src-tauri/gen/android/app/src/main/java/com/usikadesu/gemacast/) |
+| Android integration | Activity, foreground service, JNI | [Kotlin sources](gemacast-mobile/src-tauri/gen/android/app/src/main/java/com/usika/gemacast/) |
 | Website | Product information and downloads | [Website guide](web/README.md) |
 
 The Cargo workspace contains `gemacast-core`, `gemacast-pc`, and

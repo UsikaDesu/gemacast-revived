@@ -85,6 +85,14 @@ impl PlatformFacade {
         self.platform.install_apk(path)
     }
 
+    pub fn get_media_volume(&self) -> ServiceResult<Option<f32>> {
+        self.platform.get_media_volume()
+    }
+
+    pub fn set_media_volume(&self, level: f32) -> ServiceResult<Option<f32>> {
+        self.platform.set_media_volume(level)
+    }
+
     pub fn set_streaming_flag(&self, active: bool) -> ServiceResult<()> {
         let cache_dir = self
             .app_handle

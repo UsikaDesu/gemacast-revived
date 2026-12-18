@@ -548,6 +548,7 @@ impl AudioService {
         let client_factory = self.client_factory.clone();
         let session = self.session.clone();
         let notifier = self.notifier.clone();
+        let platform = self.platform.clone();
         let volume_mix = self.volume_mix.clone();
         let ws_command_tx = self.ws_command_tx.clone();
         let pending_phone_settings = self.pending_phone_settings.clone();
@@ -598,6 +599,24 @@ impl AudioService {
                     let _ = sender.send(WsCommand::SyncPhoneSettings(pending)).await;
                 }
 
+                let mut last_reported_media_vol: Option<f32> = None;
+                let mut remote_vol_cooldown_until: Option<std::time::Instant> = None;
+                {
+                    let platform_init = platform.clone();
+                    if let Ok(Ok(Some(vol))) =
+                        tokio::task::spawn_blocking(move || platform_init.get_media_volume()).await
+                        && vol.is_finite()
+                    {
+                        let clamped = vol.clamp(0.0, 1.0);
+                        last_reported_media_vol = Some(clamped);
+                        let _ =
+                            sender.try_send(WsCommand::SyncPhoneSettings(SyncedPhoneSettings {
+                                media_volume: Some(clamped),
+                                ..Default::default()
+                            }));
+                    }
+                }
+
                 let mut telemetry_tick =
                     tokio::time::interval(std::time::Duration::from_millis(500));
                 telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -609,6 +628,30 @@ impl AudioService {
                         _ = telemetry_tick.tick() => {
                             if let Some(telemetry) = notifier.latest_phone_telemetry() {
                                 let _ = sender.try_send(WsCommand::ReportTelemetry(telemetry));
+                            }
+                            let in_cooldown = remote_vol_cooldown_until
+                                .is_some_and(|until| std::time::Instant::now() < until);
+                            if !in_cooldown {
+                                let platform_poll = platform.clone();
+                                if let Ok(Ok(Some(vol))) = tokio::task::spawn_blocking(move || {
+                                    platform_poll.get_media_volume()
+                                })
+                                .await
+                                    && vol.is_finite()
+                                {
+                                    let clamped = vol.clamp(0.0, 1.0);
+                                    let changed = last_reported_media_vol
+                                        .is_none_or(|prev| (prev - clamped).abs() >= 0.005);
+                                    if changed {
+                                        last_reported_media_vol = Some(clamped);
+                                        let _ = sender.try_send(WsCommand::SyncPhoneSettings(
+                                            SyncedPhoneSettings {
+                                                media_volume: Some(clamped),
+                                                ..Default::default()
+                                            },
+                                        ));
+                                    }
+                                }
                             }
                         }
                         event = ws_client.recv_event() => match event {
@@ -634,6 +677,41 @@ impl AudioService {
                             Ok(WsEvent::PhoneSettingsSynced(settings)) => {
                                 if let Some(bitrate) = settings.bitrate {
                                     session.update_bitrate(bitrate).await;
+                                }
+                                if let Some(media_vol) = settings.media_volume
+                                    && media_vol.is_finite()
+                                {
+                                    let clamped = media_vol.clamp(0.0, 1.0);
+                                    remote_vol_cooldown_until = Some(
+                                        std::time::Instant::now()
+                                            + std::time::Duration::from_millis(600),
+                                    );
+                                    let platform_set = platform.clone();
+                                    match tokio::task::spawn_blocking(move || {
+                                        platform_set.set_media_volume(clamped)
+                                    })
+                                    .await
+                                    {
+                                        Ok(Ok(Some(applied))) if applied.is_finite() => {
+                                            last_reported_media_vol = Some(applied.clamp(0.0, 1.0));
+                                        }
+                                        Ok(Ok(None)) => {
+                                            last_reported_media_vol = Some(clamped);
+                                        }
+                                        Ok(Ok(Some(_))) => {
+                                            last_reported_media_vol = Some(clamped);
+                                        }
+                                        Ok(Err(error)) => {
+                                            tracing::warn!(
+                                                "Failed to set phone media volume: {error}"
+                                            );
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(
+                                                "Phone media volume task failed: {error}"
+                                            );
+                                        }
+                                    }
                                 }
                                 notifier.emit_phone_settings_synced(settings);
                             }

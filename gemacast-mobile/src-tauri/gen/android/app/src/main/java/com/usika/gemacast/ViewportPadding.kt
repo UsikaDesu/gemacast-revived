@@ -1,4 +1,4 @@
-package com.usikadesu.gemacast
+package com.usika.gemacast
 
 internal data class ViewportPadding(
     val left: Int,

@@ -112,4 +112,16 @@ impl AndroidPlatform {
         crate::services::updater::install::install_apk_android(&self.app_handle, path)
             .map_err(ServiceError::PlatformBridge)
     }
+
+    pub(super) fn get_media_volume(&self) -> ServiceResult<Option<f32>> {
+        crate::services::discovery::native::call_native_get_media_volume(&self.app_handle)
+            .map(Some)
+            .map_err(ServiceError::PlatformBridge)
+    }
+
+    pub(super) fn set_media_volume(&self, level: f32) -> ServiceResult<Option<f32>> {
+        crate::services::discovery::native::call_native_set_media_volume(&self.app_handle, level)
+            .map(Some)
+            .map_err(ServiceError::PlatformBridge)
+    }
 }

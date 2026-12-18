@@ -892,6 +892,11 @@ impl GemacastDesktopApp {
                     .command_tx
                     .try_send(AppCommand::ForgetTrustedDevice(device_id));
             }
+            UiAction::ForgetInactiveTrustedDevices => {
+                let _ = self
+                    .command_tx
+                    .try_send(AppCommand::ForgetInactiveTrustedDevices);
+            }
             UiAction::RefreshDiagnostics => {
                 let _ = self.command_tx.try_send(AppCommand::RefreshDiagnostics);
                 self.last_diagnostics_refresh = Instant::now();

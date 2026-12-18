@@ -147,6 +147,7 @@ export type SyncedPhoneSettings = {
   matchPcVolume?: boolean;
   exclusiveMode?: boolean;
   exclusiveSupported?: boolean;
+  mediaVolume?: number;
 };
 
 export type AppState = {

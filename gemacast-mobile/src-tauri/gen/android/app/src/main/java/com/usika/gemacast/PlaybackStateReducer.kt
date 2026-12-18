@@ -1,4 +1,4 @@
-package com.usikadesu.gemacast
+package com.usika.gemacast
 
 /**
  * Pure model for the service's authoritative playback state.

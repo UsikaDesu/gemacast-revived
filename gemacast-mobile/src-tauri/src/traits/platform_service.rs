@@ -51,4 +51,14 @@ pub trait PlatformService: Send + Sync {
 
     /// Set or clear the streaming-active flag file in the app cache directory.
     fn set_streaming_flag(&self, active: bool);
+
+    /// Read the device's current media volume normalized to `0.0..=1.0`, if supported.
+    fn get_media_volume(&self) -> Result<Option<f32>, String> {
+        Ok(None)
+    }
+
+    /// Set the device's media volume (`0.0..=1.0`), returning the applied normalized level.
+    fn set_media_volume(&self, _level: f32) -> Result<Option<f32>, String> {
+        Ok(None)
+    }
 }

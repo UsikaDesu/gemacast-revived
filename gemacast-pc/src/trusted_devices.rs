@@ -3,13 +3,21 @@
 //! The file contains public keys only. Bearer tokens and proof challenges stay
 //! in memory and are rotated for every connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gemacast_core::domain::types::DeviceId;
 use serde::{Deserialize, Serialize};
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +26,8 @@ pub struct TrustedDevice {
     pub device_name: String,
     /// Base64-encoded SEC1 uncompressed P-256 public point.
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_unix: Option<u64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -155,6 +165,21 @@ impl TrustedDeviceStore {
         device_name: String,
         public_key: String,
     ) -> io::Result<()> {
+        self.trust_and_prune_offline_same_name(device_id, device_name, public_key, &HashSet::new())
+            .map(|_| ())
+    }
+
+    /// Trust a newly approved device and automatically prune any *offline* stale entries
+    /// sharing the same `device_name` (case-insensitive) — prevents duplicate "POCO F4" rows
+    /// when a phone reinstalls the APK or switches package/keystore, without ever touching
+    /// currently connected devices.
+    pub fn trust_and_prune_offline_same_name(
+        &self,
+        device_id: DeviceId,
+        device_name: String,
+        public_key: String,
+        active_ids: &HashSet<DeviceId>,
+    ) -> io::Result<usize> {
         let mut state = self
             .state
             .lock()
@@ -165,12 +190,32 @@ impl TrustedDeviceStore {
             ));
         }
         let was_revoked = state.revoked.remove(&device_id);
+        let normalized_name = device_name.trim().to_lowercase();
+        let stale_same_name: Vec<TrustedDevice> = if normalized_name.is_empty() {
+            Vec::new()
+        } else {
+            state
+                .devices
+                .values()
+                .filter(|existing| {
+                    existing.device_id != device_id
+                        && !active_ids.contains(&existing.device_id)
+                        && existing.device_name.trim().to_lowercase() == normalized_name
+                })
+                .cloned()
+                .collect()
+        };
+        for stale in &stale_same_name {
+            state.devices.remove(&stale.device_id);
+        }
+
         let previous = state.devices.insert(
             device_id.clone(),
             TrustedDevice {
                 device_id: device_id.clone(),
                 device_name,
                 public_key,
+                last_seen_unix: Some(now_unix_secs()),
             },
         );
         if let Some(path) = self.path.as_deref()
@@ -187,9 +232,60 @@ impl TrustedDeviceStore {
                     state.devices.remove(&device_id);
                 }
             }
+            for stale in stale_same_name {
+                state.devices.insert(stale.device_id.clone(), stale);
+            }
             return Err(error);
         }
-        Ok(())
+        Ok(stale_same_name.len())
+    }
+
+    /// Refresh `last_seen_unix` (and updated display name) when an already-trusted phone reconnects.
+    pub fn touch(&self, device_id: &DeviceId, device_name: &str) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let Some(entry) = state.devices.get_mut(device_id) else {
+            return;
+        };
+        entry.last_seen_unix = Some(now_unix_secs());
+        if !device_name.trim().is_empty() && entry.device_name != device_name {
+            entry.device_name = device_name.to_string();
+        }
+        if let Some(path) = self.path.as_deref() {
+            let _ = save_state(path, &state);
+        }
+    }
+
+    /// Remove all trusted devices that are not currently connected.
+    pub fn forget_inactive(&self, active_ids: &HashSet<DeviceId>) -> io::Result<Vec<DeviceId>> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("trusted-device store is unavailable"))?;
+        let removed: Vec<TrustedDevice> = state
+            .devices
+            .values()
+            .filter(|d| !active_ids.contains(&d.device_id))
+            .cloned()
+            .collect();
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let removed_ids: Vec<DeviceId> = removed.iter().map(|d| d.device_id.clone()).collect();
+        for id in &removed_ids {
+            state.devices.remove(id);
+            state.revoked.insert(id.clone());
+        }
+        if let Some(path) = self.path.as_deref()
+            && let Err(error) = save_state(path, &state)
+        {
+            return Err(error);
+        }
+        for id in &removed_ids {
+            state.revoked.remove(id);
+        }
+        Ok(removed_ids)
     }
 
     pub fn forget(&self, device_id: &DeviceId) -> io::Result<bool> {
@@ -333,5 +429,60 @@ mod tests {
         assert!(store.forget(&device_id).unwrap());
         assert!(!TrustedDeviceStore::load(path.clone()).is_trusted(&device_id, "public-key"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn re_pairing_same_name_prunes_offline_stale_entries_but_keeps_active() {
+        let store = TrustedDeviceStore::in_memory();
+        let old_offline = DeviceId("old-poco-1".into());
+        let active_other = DeviceId("active-poco-2".into());
+        let new_reinstall = DeviceId("new-poco-3".into());
+
+        store
+            .trust(old_offline.clone(), "POCO F4".into(), "key-1".into())
+            .unwrap();
+        store
+            .trust_and_prune_offline_same_name(
+                active_other.clone(),
+                "POCO F4".into(),
+                "key-2".into(),
+                &HashSet::from([old_offline.clone()]),
+            )
+            .unwrap();
+        assert_eq!(store.list().len(), 2);
+
+        // Now active_other is connected, old_offline is offline; new_reinstall arrives with same name.
+        let pruned = store
+            .trust_and_prune_offline_same_name(
+                new_reinstall.clone(),
+                "POCO F4".into(),
+                "key-3".into(),
+                &HashSet::from([active_other.clone()]),
+            )
+            .unwrap();
+        assert_eq!(pruned, 1);
+        assert!(!store.is_trusted(&old_offline, "key-1"));
+        assert!(store.is_trusted(&active_other, "key-2"));
+        assert!(store.is_trusted(&new_reinstall, "key-3"));
+    }
+
+    #[test]
+    fn forget_inactive_removes_only_offline_devices() {
+        let store = TrustedDeviceStore::in_memory();
+        let active = DeviceId("active-1".into());
+        let offline = DeviceId("offline-1".into());
+        store
+            .trust(active.clone(), "POCO F4".into(), "k1".into())
+            .unwrap();
+        store
+            .trust(offline.clone(), "Old Phone".into(), "k2".into())
+            .unwrap();
+
+        let removed = store
+            .forget_inactive(&HashSet::from([active.clone()]))
+            .unwrap();
+        assert_eq!(removed, vec![offline.clone()]);
+        assert!(store.is_trusted(&active, "k1"));
+        assert!(!store.is_trusted(&offline, "k2"));
     }
 }

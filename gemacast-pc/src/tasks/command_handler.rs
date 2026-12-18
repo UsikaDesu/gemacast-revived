@@ -171,6 +171,10 @@ impl CommandHandler {
                 self.handle_forget_trusted_device(device_id).await;
                 self.publish_snapshot_async().await;
             }
+            AppCommand::ForgetInactiveTrustedDevices => {
+                self.handle_forget_inactive_trusted_devices();
+                self.publish_snapshot_async().await;
+            }
             AppCommand::RefreshDiagnostics => {
                 self.publish_snapshot_async().await;
             }
@@ -432,6 +436,39 @@ impl CommandHandler {
             ),
             Err(error) => self.tray.notify_action_feedback(
                 format!("Gagal menghapus perangkat {}: {error}", device_id.0),
+                true,
+            ),
+        }
+    }
+
+    fn handle_forget_inactive_trusted_devices(&self) {
+        let active_ids: std::collections::HashSet<DeviceId> = self
+            .registry
+            .all_devices()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        match self.trusted_devices.forget_inactive(&active_ids) {
+            Ok(removed) if removed.is_empty() => self.tray.notify_action_feedback(
+                "Tidak ada perangkat tidak aktif untuk dibersihkan.".to_string(),
+                false,
+            ),
+            Ok(removed) => {
+                for id in &removed {
+                    self.authorizer.revoke(id, None);
+                    self.authorizer.cancel_pending_for_device(id);
+                    self.device_auth.cancel_pending_for_device(id);
+                }
+                self.tray.notify_action_feedback(
+                    format!(
+                        "{} perangkat lama yang tidak aktif telah dihapus.",
+                        removed.len()
+                    ),
+                    false,
+                );
+            }
+            Err(error) => self.tray.notify_action_feedback(
+                format!("Gagal membersihkan perangkat tidak aktif: {error}"),
                 true,
             ),
         }

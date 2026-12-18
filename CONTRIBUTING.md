@@ -127,9 +127,9 @@ Bash:
 
 ```bash
 export TAURI_ANDROID_PROJECT_PATH="$PWD/gemacast-mobile/src-tauri/gen/android"
-export WRY_ANDROID_PACKAGE="com.usikadesu.gemacast"
+export WRY_ANDROID_PACKAGE="com.usika.gemacast"
 export WRY_ANDROID_LIBRARY="gemacast_mobile_lib"
-export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$TAURI_ANDROID_PROJECT_PATH/app/src/main/java/com/usikadesu/gemacast/generated"
+export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$TAURI_ANDROID_PROJECT_PATH/app/src/main/java/com/usika/gemacast/generated"
 mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
 cargo ndk -t arm64-v8a clippy --workspace --exclude gemacast-pc -- -D warnings
 ```
@@ -138,9 +138,9 @@ PowerShell:
 
 ```powershell
 $env:TAURI_ANDROID_PROJECT_PATH = (Resolve-Path 'gemacast-mobile/src-tauri/gen/android').Path
-$env:WRY_ANDROID_PACKAGE = 'com.usikadesu.gemacast'
+$env:WRY_ANDROID_PACKAGE = 'com.usika.gemacast'
 $env:WRY_ANDROID_LIBRARY = 'gemacast_mobile_lib'
-$env:WRY_ANDROID_KOTLIN_FILES_OUT_DIR = Join-Path $env:TAURI_ANDROID_PROJECT_PATH 'app/src/main/java/com/usikadesu/gemacast/generated'
+$env:WRY_ANDROID_KOTLIN_FILES_OUT_DIR = Join-Path $env:TAURI_ANDROID_PROJECT_PATH 'app/src/main/java/com/usika/gemacast/generated'
 New-Item -ItemType Directory -Force -Path $env:WRY_ANDROID_KOTLIN_FILES_OUT_DIR | Out-Null
 cargo ndk -t arm64-v8a clippy --workspace --exclude gemacast-pc -- -D warnings
 ```

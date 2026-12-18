@@ -1,4 +1,4 @@
-package com.usikadesu.gemacast
+package com.usika.gemacast
 
 internal data class PcIdentityConfirmationKey(
     val pcId: String,

@@ -72,6 +72,14 @@ impl NonAndroidPlatform {
         Err(Self::unsupported("APK installation"))
     }
 
+    pub(super) fn get_media_volume(&self) -> ServiceResult<Option<f32>> {
+        Ok(None)
+    }
+
+    pub(super) fn set_media_volume(&self, _level: f32) -> ServiceResult<Option<f32>> {
+        Ok(None)
+    }
+
     fn unsupported(operation: &'static str) -> ServiceError {
         ServiceError::UnsupportedPlatform { operation }
     }

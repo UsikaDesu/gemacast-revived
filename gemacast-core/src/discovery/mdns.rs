@@ -5,6 +5,28 @@ use crate::control::messages::ControlMessage;
 use crate::domain::error::GemaCastError;
 use crate::domain::types::{DeviceId, TransportType};
 
+/// Build an RFC 1035 compliant DNS label (1..=63 ASCII bytes) from a device ID.
+/// PC device IDs use `PC_<64-hex>` (67 bytes), which would otherwise fail mDNS
+/// hostname validation (`ServiceInfo::new`) when used verbatim as `<id>.local.`.
+fn mdns_instance_label(device_id: &str) -> String {
+    let sanitized: String = device_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    if sanitized.is_empty() {
+        "gemacast".to_string()
+    } else {
+        sanitized
+    }
+}
+
 pub struct MdnsBroadcaster {
     _daemon: ServiceDaemon,
 }
@@ -16,10 +38,11 @@ impl MdnsBroadcaster {
         })?;
 
         let service_type = "_gemacast._tcp.local.";
-        // The instance name is the device_id.
-        let instance_name = device_id.0.clone();
+        // Keep DNS instance & hostname labels within the 63-byte RFC 1035 limit;
+        // the full device_id is carried in TXT properties.
+        let instance_name = mdns_instance_label(&device_id.0);
 
-        // Must be unique per device. We'll use device_id.local.
+        // Must be unique per device. We'll use <label>.local.
         let hostname = format!("{}.local.", instance_name);
 
         let mut properties = HashMap::new();
@@ -64,6 +87,7 @@ impl MdnsListener {
         let receiver = daemon.browse("_gemacast._tcp.local.").map_err(|e| {
             GemaCastError::Network(crate::domain::error::NetworkError::MdnsRegisterFailed(e))
         })?;
+        let mut fullname_to_device_id: HashMap<String, String> = HashMap::new();
 
         while let Ok(event) = receiver.recv_async().await {
             match event {
@@ -82,6 +106,9 @@ impl MdnsListener {
                         continue;
                     }
 
+                    fullname_to_device_id
+                        .insert(info.get_fullname().to_string(), device_id_str.clone());
+
                     let addrs = info.get_addresses();
                     if let Some(ip) = addrs.iter().next()
                         && let Ok(addr_ip) = ip.to_string().parse::<std::net::IpAddr>()
@@ -99,11 +126,13 @@ impl MdnsListener {
                     }
                 }
                 ServiceEvent::ServiceRemoved(service_type, fullname) => {
-                    // Extract instance name (e.g. `device_id._gemacast._tcp.local.`)
-                    let device_id_str = fullname
-                        .strip_suffix(&format!(".{}", service_type))
-                        .unwrap_or(&fullname)
-                        .to_string();
+                    let device_id_str =
+                        fullname_to_device_id.remove(&fullname).unwrap_or_else(|| {
+                            fullname
+                                .strip_suffix(&format!(".{}", service_type))
+                                .unwrap_or(&fullname)
+                                .to_string()
+                        });
 
                     // We don't have the IP address anymore, so we construct a dummy one for the channel
                     // The frontend only cares about device_id for offline updates anyway
@@ -126,5 +155,33 @@ impl MdnsListener {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mdns_label_clamps_67_byte_pc_device_id_within_dns_limit() {
+        let long_pc_id = format!("PC_{}", "a".repeat(64));
+        assert_eq!(long_pc_id.len(), 67);
+        let label = mdns_instance_label(&long_pc_id);
+        assert!(label.len() <= 63);
+        assert!(label.starts_with("PC_"));
+
+        let hostname = format!("{label}.local.");
+        let mut props = HashMap::new();
+        props.insert("device_id".to_string(), long_pc_id);
+        props.insert("device_name".to_string(), "Usika".to_string());
+        let info = ServiceInfo::new(
+            "_gemacast._tcp.local.",
+            &label,
+            &hostname,
+            "0.0.0.0",
+            23556,
+            Some(props),
+        );
+        assert!(info.is_ok(), "ServiceInfo::new must accept clamped label");
     }
 }

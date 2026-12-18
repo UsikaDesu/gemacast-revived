@@ -13,14 +13,14 @@ adb install -t --no-streaming "$APK_PATH"
 echo "PASS: APK installed successfully"
 
 # Launch the main activity
-adb shell am start -n com.usikadesu.gemacast/.MainActivity
+adb shell am start -n com.usika.gemacast/.MainActivity
 echo "Activity started"
 
 # Wait for the app to initialize
 sleep 10
 
 # Verify the app process is running
-PID=$(adb shell pidof com.usikadesu.gemacast || true)
+PID=$(adb shell pidof com.usika.gemacast || true)
 if [ -n "$PID" ]; then
   echo "PASS: App is running (PID $PID)"
 else
@@ -30,7 +30,7 @@ else
 fi
 
 # Verify activity is in the task stack
-ACTIVITY_INFO=$(adb shell dumpsys activity activities 2>/dev/null | grep "com.usikadesu.gemacast" | head -5)
+ACTIVITY_INFO=$(adb shell dumpsys activity activities 2>/dev/null | grep "com.usika.gemacast" | head -5)
 if [ -n "$ACTIVITY_INFO" ]; then
   echo "PASS: Activity found in activity stack"
   echo "$ACTIVITY_INFO"
@@ -39,11 +39,11 @@ else
 fi
 
 # Uninstall
-adb shell pm uninstall com.usikadesu.gemacast
+adb shell pm uninstall com.usika.gemacast
 echo "PASS: APK uninstalled"
 
 # Verify uninstall
-STILL_INSTALLED=$(adb shell pm list packages 2>/dev/null | grep "com.usikadesu.gemacast" || true)
+STILL_INSTALLED=$(adb shell pm list packages 2>/dev/null | grep "com.usika.gemacast" || true)
 if [ -z "$STILL_INSTALLED" ]; then
   echo "PASS: Package fully removed"
 else

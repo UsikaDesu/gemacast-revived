@@ -2,7 +2,7 @@
   "$schema": "tauri.schema.json",
   "productName": "Gemacast Revived",
   "version": "0.7.0",
-  "identifier": "com.usikadesu.gemacast",
+  "identifier": "com.usika.gemacast",
   "build": {
     "beforeDevCommand": "bun run dev",
     "devUrl": "http://localhost:1420",

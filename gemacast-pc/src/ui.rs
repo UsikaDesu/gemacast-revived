@@ -58,6 +58,12 @@ pub struct ConnectedDeviceView {
     pub gain_db: f32,
     pub last_gain_sent: f32,
     pub last_gain_sent_at: Instant,
+    /// Phone hardware media volume percentage (`0.0..=100.0`), `None` until synced by phone.
+    pub media_volume_pct: Option<f32>,
+    pub last_media_vol_sent_pct: f32,
+    pub last_media_vol_sent_at: Instant,
+    pub dragging_media_volume: bool,
+    pub pre_mute_media_vol_pct: f32,
     pub match_pc_volume: bool,
     pub exclusive_mode: bool,
     /// Reported by the connected phone: `Some(false)` locks Exclusive Mode on PC.
@@ -77,10 +83,23 @@ impl ConnectedDeviceView {
         if let Some(buffer_preset) = settings.buffer_preset {
             self.buffer_preset = buffer_preset;
         }
-        if let Some(gain_db) = settings.gain_db {
+        if let Some(gain_db) = settings.gain_db
+            && gain_db.is_finite()
+        {
             let clamped = gain_db.clamp(-24.0, 12.0);
             self.gain_db = clamped;
             self.last_gain_sent = clamped;
+        }
+        if let Some(media_volume) = settings.media_volume
+            && media_volume.is_finite()
+            && !self.dragging_media_volume
+        {
+            let pct = (media_volume.clamp(0.0, 1.0) * 100.0).round();
+            self.media_volume_pct = Some(pct);
+            self.last_media_vol_sent_pct = pct;
+            if pct > 0.0 {
+                self.pre_mute_media_vol_pct = pct;
+            }
         }
         if let Some(match_pc_volume) = settings.match_pc_volume {
             self.match_pc_volume = match_pc_volume;
@@ -130,6 +149,7 @@ pub enum UiAction {
         settings: SyncedPhoneSettings,
     },
     ForgetTrustedDevice(DeviceId),
+    ForgetInactiveTrustedDevices,
     RefreshDiagnostics,
     SetLaunchOnStartup(bool),
     SetStartMinimized(bool),
@@ -239,6 +259,11 @@ impl UiState {
                 gain_db: 0.0,
                 last_gain_sent: 0.0,
                 last_gain_sent_at: Instant::now(),
+                media_volume_pct: None,
+                last_media_vol_sent_pct: 50.0,
+                last_media_vol_sent_at: Instant::now(),
+                dragging_media_volume: false,
+                pre_mute_media_vol_pct: 50.0,
                 match_pc_volume: false,
                 exclusive_mode: false,
                 exclusive_supported: None,
@@ -390,28 +415,30 @@ pub fn render(ctx: &egui::Context, state: &mut UiState) -> Vec<UiAction> {
                 .inner_margin(Margin::symmetric(20, 18)),
         )
         .show(ctx, |ui| {
-            // Dismissible feedback toast banner
+            // Dismissible feedback toast banner (sticky above scroll area)
             if let Some((msg, is_error)) = state.banner.clone() {
                 render_feedback_banner(ui, &msg, is_error, &t, &mut actions);
                 ui.add_space(12.0);
             }
 
-            // Focused Hero Status Card
-            render_hero_card(ui, ctx, state, &t, &mut actions);
-            ui.add_space(14.0);
-
-            // Scrollable Tab Body
+            // Scrollable Canvas (Hero Status Card + Active Tab Body) so small windows
+            // (780x540) always keep full comfortable scroll room even when alerts are visible.
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| match state.active_tab {
-                    ControlTab::DevicesAndAudio => {
-                        render_devices_and_audio_tab(ui, state, &t, &mut actions);
-                    }
-                    ControlTab::NetworkAndPorts => {
-                        render_network_tab(ui, ctx, state, &t);
-                    }
-                    ControlTab::Settings => {
-                        render_settings_tab(ui, state, &t, &mut actions);
+                .show(ui, |ui| {
+                    render_hero_card(ui, ctx, state, &t, &mut actions);
+                    ui.add_space(14.0);
+
+                    match state.active_tab {
+                        ControlTab::DevicesAndAudio => {
+                            render_devices_and_audio_tab(ui, state, &t, &mut actions);
+                        }
+                        ControlTab::NetworkAndPorts => {
+                            render_network_tab(ui, ctx, state, &t);
+                        }
+                        ControlTab::Settings => {
+                            render_settings_tab(ui, state, &t, &mut actions);
+                        }
                     }
                 });
         });
@@ -429,13 +456,11 @@ fn render_footer_bar(ctx: &egui::Context, state: &UiState, t: &Theme) {
                 .stroke(stroke(1.0, t.border_subtle)),
         )
         .show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.label(
-                    RichText::new("Menutup jendela (X) menyembunyikan Gemacast ke system tray.")
-                        .size(11.5)
-                        .color(t.subtle),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            fluid_single_line_row(
+                ui,
+                18.0,
+                10.0,
+                |ui| {
                     let count = state.connected_devices.len();
                     ui.label(
                         RichText::new(format!("Terhubung: {count} HP"))
@@ -445,8 +470,20 @@ fn render_footer_bar(ctx: &egui::Context, state: &UiState, t: &Theme) {
                     );
                     let dot_color = if count > 0 { t.emerald } else { t.subtle };
                     draw_status_dot(ui, dot_color, count > 0);
-                });
-            });
+                },
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Menutup jendela (X) menyembunyikan Gemacast ke system tray.",
+                            )
+                            .size(11.5)
+                            .color(t.subtle),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
         });
 }
 
@@ -472,26 +509,34 @@ fn render_left_sidebar(
                     ui.image((tex.id(), Vec2::splat(28.0)));
                     ui.add_space(4.0);
                 }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Gemacast PC")
-                                .size(15.0)
-                                .strong()
-                                .color(t.ink),
+                let text_w = ui.available_width().max(60.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Gemacast PC")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(t.ink),
+                            )
+                            .truncate(),
                         );
-                    });
-                    ui.label(
-                        RichText::new(format!(
+                        let host_meta = format!(
                             "v{} · {}",
                             env!("CARGO_PKG_VERSION"),
                             state.snapshot.streamer_name
-                        ))
-                        .size(11.0)
-                        .color(t.muted),
-                    );
-                });
+                        );
+                        ui.add(
+                            egui::Label::new(RichText::new(&host_meta).size(11.0).color(t.muted))
+                                .truncate(),
+                        )
+                        .on_hover_text(host_meta);
+                    },
+                );
             });
 
             ui.add_space(16.0);
@@ -591,21 +636,7 @@ fn sidebar_nav_item(
             painter.rect_filled(pill, CornerRadius::same(2), t.accent);
         }
 
-        let text_color = if active || response.hovered() {
-            t.ink
-        } else {
-            t.muted
-        };
-        let font = egui::FontId::proportional(13.0);
-        painter.text(
-            pos2(rect.left() + 14.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            font,
-            text_color,
-        );
-
-        if let Some(count) = badge_count {
+        let badge_w = if let Some(count) = badge_count {
             let badge_text = count.to_string();
             let badge_color = if count > 0 { t.emerald } else { t.subtle };
             let badge_bg = if count > 0 {
@@ -613,9 +644,10 @@ fn sidebar_nav_item(
             } else {
                 t.control_bg
             };
+            let w = (14.0 + badge_text.len() as f32 * 7.0).max(22.0);
             let badge_rect = egui::Rect::from_center_size(
-                pos2(rect.right() - 18.0, rect.center().y),
-                Vec2::new(22.0, 18.0),
+                pos2(rect.right() - 7.0 - w * 0.5, rect.center().y),
+                Vec2::new(w, 18.0),
             );
             painter.rect_filled(badge_rect, CornerRadius::same(9), badge_bg);
             painter.text(
@@ -625,7 +657,30 @@ fn sidebar_nav_item(
                 egui::FontId::proportional(11.0),
                 badge_color,
             );
-        }
+            w + 14.0
+        } else {
+            10.0
+        };
+
+        let text_color = if active || response.hovered() {
+            t.ink
+        } else {
+            t.muted
+        };
+        let label_rect = egui::Rect::from_min_max(
+            pos2(rect.left() + 14.0, rect.top()),
+            pos2(
+                (rect.right() - badge_w).max(rect.left() + 32.0),
+                rect.bottom(),
+            ),
+        );
+        let mut label_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(label_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        label_ui
+            .add(egui::Label::new(RichText::new(label).size(13.0).color(text_color)).truncate());
     }
 
     response
@@ -672,10 +727,10 @@ fn render_feedback_banner(
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                draw_status_dot(ui, fg, false);
-                ui.label(RichText::new(msg).color(t.ink).size(12.5));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            fluid_wrapping_row(
+                ui,
+                8.0,
+                |ui| {
                     if ui
                         .add(
                             egui::Button::new(RichText::new("Tutup").size(11.5).color(t.muted))
@@ -687,8 +742,26 @@ fn render_feedback_banner(
                     {
                         actions.push(UiAction::DismissBanner);
                     }
-                });
-            });
+                },
+                |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(0.0);
+                        draw_status_dot(ui, fg, false);
+                        let msg_w = ui.available_width().max(80.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(msg_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(msg_w);
+                                ui.add(
+                                    egui::Label::new(RichText::new(msg).color(t.ink).size(12.5))
+                                        .wrap(),
+                                );
+                            },
+                        );
+                    });
+                },
+            );
         });
 }
 
@@ -701,56 +774,18 @@ fn render_hero_card(
 ) {
     card_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let card_inner_w = ui.available_width();
 
         // ── Row 1: Glowing Status Header + Primary Action Button ────────────
         let amber = Color32::from_rgb(0xF5, 0x9E, 0x0B);
         let amber_soft = Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 30);
         let is_public_net = state.snapshot.network_profile.is_public();
 
-        ui.horizontal(|ui| {
-            if state.is_broadcasting {
-                draw_status_dot(ui, t.emerald, true);
-                ui.label(
-                    RichText::new("Siaran Aktif")
-                        .size(12.5)
-                        .strong()
-                        .color(t.emerald),
-                );
-            } else if is_public_net && !state.public_network_approved {
-                draw_status_dot(ui, amber, true);
-                ui.label(
-                    RichText::new("Dijeda (Jaringan Publik)")
-                        .size(12.5)
-                        .strong()
-                        .color(amber),
-                );
-            } else {
-                draw_status_dot(ui, t.danger, false);
-                ui.label(
-                    RichText::new("Siaran Berhenti")
-                        .size(12.5)
-                        .strong()
-                        .color(t.danger),
-                );
-            }
-
-            if let Some(ref switched_name) =
-                state.snapshot.output_routing_status.switched_to_device_name
-            {
-                ui.label(RichText::new("·").color(t.subtle));
-                draw_status_dot(ui, t.emerald, false);
-                ui.label(
-                    RichText::new(format!("Output -> {switched_name}"))
-                        .size(12.0)
-                        .color(t.emerald),
-                );
-            } else if state.snapshot.output_routing_status.muted_by_app {
-                ui.label(RichText::new("·").color(t.subtle));
-                draw_status_dot(ui, t.info, false);
-                ui.label(RichText::new("Speaker PC Di-mute").size(12.0).color(t.info));
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        fluid_single_line_row(
+            ui,
+            34.0,
+            10.0,
+            |ui| {
                 let toggle_label = if state.is_broadcasting {
                     "Hentikan Siaran"
                 } else {
@@ -759,8 +794,60 @@ fn render_hero_card(
                 if primary_accent_button(ui, toggle_label, t).clicked() {
                     actions.push(UiAction::ToggleBroadcast);
                 }
-            });
-        });
+            },
+            |ui| {
+                if state.is_broadcasting {
+                    draw_status_dot(ui, t.emerald, true);
+                    ui.label(
+                        RichText::new("Siaran Aktif")
+                            .size(12.5)
+                            .strong()
+                            .color(t.emerald),
+                    );
+                } else if is_public_net && !state.public_network_approved {
+                    draw_status_dot(ui, amber, true);
+                    ui.label(
+                        RichText::new("Dijeda (Jaringan Publik)")
+                            .size(12.5)
+                            .strong()
+                            .color(amber),
+                    );
+                } else {
+                    draw_status_dot(ui, t.danger, false);
+                    ui.label(
+                        RichText::new("Siaran Berhenti")
+                            .size(12.5)
+                            .strong()
+                            .color(t.danger),
+                    );
+                }
+
+                if let Some(ref switched_name) =
+                    state.snapshot.output_routing_status.switched_to_device_name
+                {
+                    ui.label(RichText::new("·").color(t.subtle));
+                    draw_status_dot(ui, t.emerald, false);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Output -> {switched_name}"))
+                                .size(12.0)
+                                .color(t.emerald),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(format!("Output Windows aktif dialihkan ke: {switched_name}"));
+                } else if state.snapshot.output_routing_status.muted_by_app {
+                    ui.label(RichText::new("·").color(t.subtle));
+                    draw_status_dot(ui, t.info, false);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Speaker PC Di-mute").size(12.0).color(t.info),
+                        )
+                        .truncate(),
+                    );
+                }
+            },
+        );
 
         ui.add_space(6.0);
 
@@ -772,53 +859,51 @@ fn render_hero_card(
         } else {
             "Siaran dihentikan, perangkat tidak dapat terhubung"
         };
-        ui.label(RichText::new(headline).size(16.0).strong().color(t.ink));
+        ui.add(egui::Label::new(RichText::new(headline).size(16.0).strong().color(t.ink)).wrap());
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            let vol_text = state
-                .snapshot
-                .pc_output_volume
-                .map(|v| format!("{}%", (v * 100.0).round() as i32))
-                .unwrap_or_else(|| "Tidak terbaca".to_string());
-            ui.label(RichText::new("Volume PC:").size(12.0).color(t.muted));
-            ui.label(RichText::new(vol_text).size(12.0).strong().color(t.ink));
-
-            ui.add_space(6.0);
-            ui.label(RichText::new("·").size(12.0).color(t.subtle));
-            ui.add_space(6.0);
-
-            let fp = &state.snapshot.pc_certificate_fingerprint;
-            let short_fp = if fp.is_empty() {
-                "Menyiapkan...".to_string()
-            } else {
-                format!("{}...", &fp[..fp.len().min(12)])
-            };
-            ui.label(RichText::new("Fingerprint:").size(12.0).color(t.muted));
-            ui.label(RichText::new(short_fp).monospace().size(12.0).color(t.ink));
+            ui.horizontal(|ui| {
+                let vol_text = state
+                    .snapshot
+                    .pc_output_volume
+                    .map(|v| format!("{}%", (v * 100.0).round() as i32))
+                    .unwrap_or_else(|| "Tidak terbaca".to_string());
+                ui.label(RichText::new("Volume PC:").size(12.0).color(t.muted));
+                ui.label(RichText::new(vol_text).size(12.0).strong().color(t.ink));
+            });
 
             let mut copied_fp = false;
-            if !fp.is_empty()
-                && ui
-                    .add(
-                        egui::Button::new(RichText::new("Salin").size(11.5).color(t.ink))
-                            .wrap_mode(egui::TextWrapMode::Extend)
-                            .min_size(Vec2::new(0.0, 22.0))
-                            .fill(t.control_bg)
-                            .stroke(stroke(1.0, t.border_control))
-                            .corner_radius(CornerRadius::same(6)),
-                    )
-                    .clicked()
-            {
-                ctx.copy_text(fp.clone());
-                copied_fp = true;
-            }
+            ui.horizontal(|ui| {
+                let fp = &state.snapshot.pc_certificate_fingerprint;
+                let short_fp = if fp.is_empty() {
+                    "Menyiapkan...".to_string()
+                } else {
+                    format!("{}...", &fp[..fp.len().min(12)])
+                };
+                ui.label(RichText::new("·").size(12.0).color(t.subtle));
+                ui.label(RichText::new("Fingerprint:").size(12.0).color(t.muted));
+                ui.label(RichText::new(short_fp).monospace().size(12.0).color(t.ink));
+
+                if !fp.is_empty()
+                    && ui
+                        .add(
+                            egui::Button::new(RichText::new("Salin").size(11.5).color(t.ink))
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .min_size(Vec2::new(0.0, 22.0))
+                                .fill(t.control_bg)
+                                .stroke(stroke(1.0, t.border_control))
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                {
+                    ctx.copy_text(fp.clone());
+                    copied_fp = true;
+                }
+            });
 
             let profile = &state.snapshot.network_profile;
             if profile.category != NetworkProfileCategory::Unknown {
-                ui.add_space(6.0);
-                ui.label(RichText::new("·").size(12.0).color(t.subtle));
-                ui.add_space(6.0);
                 let net_suffix = profile
                     .name
                     .as_deref()
@@ -846,6 +931,8 @@ fn render_hero_card(
                     ),
                     NetworkProfileCategory::Unknown => unreachable!(),
                 };
+                let max_pill_w = (card_inner_w - 24.0).clamp(120.0, 260.0);
+                let full_tip = format!("{pill_text}\n{pill_tip}");
                 egui::Frame::NONE
                     .fill(pill_bg)
                     .stroke(stroke(
@@ -855,10 +942,19 @@ fn render_hero_card(
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(8, 3))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(pill_text).size(11.0).strong().color(pill_fg));
+                        ui.set_max_width(max_pill_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&pill_text)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(pill_fg),
+                            )
+                            .truncate(),
+                        );
                     })
                     .response
-                    .on_hover_text(pill_tip);
+                    .on_hover_text(full_tip);
             }
 
             if copied_fp {
@@ -874,6 +970,15 @@ fn render_hero_card(
                 .name
                 .as_deref()
                 .unwrap_or("Wi-Fi Publik");
+            let warning_text = if state.is_broadcasting {
+                format!(
+                    "Siaran Wi-Fi LAN berjalan atas izin manual di jaringan Publik ({net_name}). Audio UDP di Wi-Fi tidak terenkripsi."
+                )
+            } else {
+                format!(
+                    "Jaringan Publik terdeteksi ({net_name}). Siaran Wi-Fi LAN dijeda otomatis; USB ADB tetap aktif & aman, atau ubah profil Wi-Fi rumah ke Private di Windows Settings."
+                )
+            };
             egui::Frame::NONE
                 .fill(amber_soft)
                 .stroke(stroke(
@@ -884,25 +989,30 @@ fn render_hero_card(
                 .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let warning_text = if state.is_broadcasting {
-                            format!(
-                                "Siaran Wi-Fi LAN berjalan atas izin manual di jaringan Publik ({net_name}). Audio UDP di Wi-Fi tidak terenkripsi."
-                            )
-                        } else {
-                            format!(
-                                "Jaringan Publik terdeteksi ({net_name}). Siaran Wi-Fi LAN dijeda otomatis; USB ADB tetap aktif & aman, atau ubah profil Wi-Fi rumah ke Private di Windows Settings."
-                            )
-                        };
-                        ui.label(RichText::new(warning_text).size(11.5).color(t.ink));
-                        if !state.is_broadcasting {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if state.is_broadcasting {
+                        ui.add(
+                            egui::Label::new(RichText::new(warning_text).size(11.5).color(t.ink))
+                                .wrap(),
+                        );
+                    } else {
+                        fluid_wrapping_row(
+                            ui,
+                            10.0,
+                            |ui| {
                                 if secondary_button(ui, "Izinkan & Mulai", t).clicked() {
                                     actions.push(UiAction::ToggleBroadcast);
                                 }
-                            });
-                        }
-                    });
+                            },
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(warning_text).size(11.5).color(t.ink),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
+                    }
                 });
         }
 
@@ -932,10 +1042,14 @@ fn render_output_routing_controls(
                 .size(12.5)
                 .color(t.muted),
         );
-        egui::ComboBox::from_id_salt(format!("{id_prefix}_mode"))
-            .selected_text(output_mode_label(state.pc_output_mode))
-            .width(228.0)
-            .show_ui(ui, |ui| {
+        let current_mode_label = output_mode_label(state.pc_output_mode);
+        bounded_combobox(
+            ui,
+            format!("{id_prefix}_mode"),
+            current_mode_label,
+            228.0,
+            Some(current_mode_label),
+            |ui| {
                 for candidate in [
                     PcOutputMode::Normal,
                     PcOutputMode::MuteHardware,
@@ -953,19 +1067,20 @@ fn render_output_routing_controls(
                         mode_changed = true;
                     }
                 }
-            });
+            },
+        );
 
         if virtual_dev.is_some() {
-            ui.add_space(4.0);
-            draw_status_dot(ui, t.emerald, false);
-            ui.label(
-                RichText::new("Output Virtual Siap")
-                    .size(12.0)
-                    .strong()
-                    .color(t.emerald),
-            );
+            ui.horizontal(|ui| {
+                draw_status_dot(ui, t.emerald, false);
+                ui.label(
+                    RichText::new("Output Virtual Siap")
+                        .size(12.0)
+                        .strong()
+                        .color(t.emerald),
+                );
+            });
         } else if cfg!(target_os = "windows") {
-            ui.add_space(4.0);
             let btn_label = if state.installing_vbcable {
                 "Memasang VB-CABLE..."
             } else {
@@ -999,10 +1114,13 @@ fn render_output_routing_controls(
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Output target").size(12.5).color(t.muted));
-            egui::ComboBox::from_id_salt(format!("{id_prefix}_target"))
-                .selected_text(selected_name)
-                .width(290.0)
-                .show_ui(ui, |ui| {
+            bounded_combobox(
+                ui,
+                format!("{id_prefix}_target"),
+                selected_name.clone(),
+                290.0,
+                Some(&selected_name),
+                |ui| {
                     for dev in &devices {
                         let label = if dev.is_default {
                             format!("{} [Default]", dev.name)
@@ -1015,7 +1133,8 @@ fn render_output_routing_controls(
                             target_changed = true;
                         }
                     }
-                });
+                },
+            );
 
             if cfg!(target_os = "windows")
                 && virtual_dev.is_none()
@@ -1069,12 +1188,15 @@ fn render_devices_and_audio_tab(
                 .strong()
                 .color(t.ink),
         );
-        ui.label(
-            RichText::new(
-                "Ubah sumber audio, bitrate, buffer, gain, atau putuskan koneksi langsung dari PC (sinkron real time).",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Ubah sumber audio, bitrate, buffer, gain, atau putuskan koneksi langsung dari PC (sinkron real time).",
+                )
+                .size(12.0)
+                .color(t.muted),
             )
-            .size(12.0)
-            .color(t.muted),
+            .wrap(),
         );
         ui.add_space(12.0);
 
@@ -1102,17 +1224,16 @@ fn render_devices_and_audio_tab(
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            draw_status_dot(ui, t.emerald, true);
-                            ui.label(RichText::new(&dev.name).size(14.0).strong().color(t.ink));
-                            subtle_pill(ui, dev.transport_label(), t.info_soft, t.info);
-                            ui.label(
-                                RichText::new(dev.addr.ip().to_string())
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(t.muted),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let dev_name = dev.name.clone();
+                        let transport_label = dev.transport_label();
+                        let ip_str = dev.addr.ip().to_string();
+                        let dev_id = dev.device_id.clone();
+
+                        fluid_single_line_row(
+                            ui,
+                            28.0,
+                            10.0,
+                            |ui| {
                                 let kick = egui::Button::new(
                                     RichText::new("Putuskan")
                                         .size(12.0)
@@ -1133,57 +1254,85 @@ fn render_devices_and_audio_tab(
                                 ))
                                 .corner_radius(CornerRadius::same(7));
                                 if ui.add(kick).clicked() {
-                                    actions.push(UiAction::KickDevice(dev.device_id.clone()));
+                                    actions.push(UiAction::KickDevice(dev_id.clone()));
                                 }
-                            });
-                        });
+                            },
+                            |ui| {
+                                draw_status_dot(ui, t.emerald, true);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&dev_name).size(14.0).strong().color(t.ink),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&dev_name);
+                                subtle_pill(ui, transport_label, t.info_soft, t.info);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&ip_str)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(t.muted),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&ip_str);
+                            },
+                        );
 
                         ui.add_space(8.0);
                         render_phone_telemetry_strip(ui, dev.telemetry, t);
 
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Sumber Audio").size(12.0).color(t.muted));
-                            let current_source_label = source_label(&dev.selected_source);
+                            ui.spacing_mut().item_spacing = Vec2::new(12.0, 6.0);
                             let mut next_source: Option<AudioSource> = None;
-
-                            egui::ComboBox::from_id_salt(format!("src_{}", dev.device_id.0))
-                                .selected_text(current_source_label)
-                                .width(240.0)
-                                .show_ui(ui, |ui| {
-                                    let is_desktop =
-                                        matches!(dev.selected_source, AudioSource::Desktop);
-                                    if ui
-                                        .selectable_label(
-                                            is_desktop,
-                                            "Desktop Audio (Semua Suara PC)",
-                                        )
-                                        .clicked()
-                                        && !is_desktop
-                                    {
-                                        next_source = Some(AudioSource::Desktop);
-                                    }
-                                    for proc_info in &processes {
-                                        let candidate = AudioSource::Process {
-                                            pid: proc_info.pid,
-                                            name: proc_info.name.clone(),
-                                        };
-                                        let selected = dev.selected_source == candidate;
-                                        let tag = if proc_info.has_audio_session {
-                                            format!("{} (Audio)", proc_info.name)
-                                        } else {
-                                            proc_info.name.clone()
-                                        };
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new("Sumber Audio").size(12.0).color(t.muted));
+                                let current_source_label = source_label(&dev.selected_source);
+                                bounded_combobox(
+                                    ui,
+                                    format!("src_{}", dev.device_id.0),
+                                    current_source_label.clone(),
+                                    230.0,
+                                    Some(&current_source_label),
+                                    |ui| {
+                                        let is_desktop =
+                                            matches!(dev.selected_source, AudioSource::Desktop);
                                         if ui
-                                            .selectable_label(selected, tag)
-                                            .on_hover_text(format!("PID {}", proc_info.pid))
+                                            .selectable_label(
+                                                is_desktop,
+                                                "Desktop Audio (Semua Suara PC)",
+                                            )
                                             .clicked()
-                                            && !selected
+                                            && !is_desktop
                                         {
-                                            next_source = Some(candidate);
+                                            next_source = Some(AudioSource::Desktop);
                                         }
-                                    }
-                                });
+                                        for proc_info in &processes {
+                                            let candidate = AudioSource::Process {
+                                                pid: proc_info.pid,
+                                                name: proc_info.name.clone(),
+                                            };
+                                            let selected = dev.selected_source == candidate;
+                                            let tag = if proc_info.has_audio_session {
+                                                format!("{} (Audio)", proc_info.name)
+                                            } else {
+                                                proc_info.name.clone()
+                                            };
+                                            if ui
+                                                .selectable_label(selected, tag)
+                                                .on_hover_text(format!("PID {}", proc_info.pid))
+                                                .clicked()
+                                                && !selected
+                                            {
+                                                next_source = Some(candidate);
+                                            }
+                                        }
+                                    },
+                                );
+                            });
 
                             if let Some(new_src) = next_source {
                                 dev.selected_source = new_src.clone();
@@ -1193,23 +1342,29 @@ fn render_devices_and_audio_tab(
                                 });
                             }
 
-                            ui.add_space(10.0);
-                            ui.label(RichText::new("Bitrate").size(12.0).color(t.muted));
                             let mut next_bitrate: Option<Option<i32>> = None;
-
-                            egui::ComboBox::from_id_salt(format!("br_{}", dev.device_id.0))
-                                .selected_text(bitrate_label(dev.selected_bitrate))
-                                .width(155.0)
-                                .show_ui(ui, |ui| {
-                                    for (preset, label) in BITRATE_PRESETS {
-                                        let selected = dev.selected_bitrate == *preset;
-                                        if ui.selectable_label(selected, *label).clicked()
-                                            && !selected
-                                        {
-                                            next_bitrate = Some(*preset);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new("Bitrate").size(12.0).color(t.muted));
+                                let br_label = bitrate_label(dev.selected_bitrate);
+                                bounded_combobox(
+                                    ui,
+                                    format!("br_{}", dev.device_id.0),
+                                    br_label.clone(),
+                                    155.0,
+                                    Some(&br_label),
+                                    |ui| {
+                                        for (preset, label) in BITRATE_PRESETS {
+                                            let selected = dev.selected_bitrate == *preset;
+                                            if ui.selectable_label(selected, *label).clicked()
+                                                && !selected
+                                            {
+                                                next_bitrate = Some(*preset);
+                                            }
                                         }
-                                    }
-                                });
+                                    },
+                                );
+                            });
 
                             if let Some(new_br) = next_bitrate {
                                 dev.selected_bitrate = new_br;
@@ -1222,35 +1377,40 @@ fn render_devices_and_audio_tab(
 
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Buffer Preset").size(12.0).color(t.muted))
-                                .on_hover_text(
-                                    "Buffer menahan audio sejenak sebelum diputar agar suara tidak putus-putus.\nBuffer lebih besar = lebih stabil, namun delay sedikit lebih tinggi.",
-                                );
+                            ui.spacing_mut().item_spacing = Vec2::new(12.0, 6.0);
                             let mut next_preset: Option<String> = None;
                             let current_preset_desc = buffer_preset_description(&dev.buffer_preset);
-                            let combo_resp = egui::ComboBox::from_id_salt(format!(
-                                "buf_{}",
-                                dev.device_id.0
-                            ))
-                            .selected_text(buffer_preset_label(&dev.buffer_preset))
-                            .width(155.0)
-                            .show_ui(ui, |ui| {
-                                for (key, label, desc) in BUFFER_PRESETS {
-                                    let selected = dev.buffer_preset == *key;
-                                    if ui
-                                        .selectable_label(selected, *label)
-                                        .on_hover_text(*desc)
-                                        .clicked()
-                                        && !selected
-                                    {
-                                        next_preset = Some((*key).to_string());
-                                    }
-                                }
-                            });
-                            combo_resp.response.on_hover_text(format!(
+                            let buf_tip = format!(
                                 "{}\n\nArahkan kursor ke tiap opsi di dalam daftar untuk melihat fungsinya.",
                                 current_preset_desc
-                            ));
+                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new("Buffer Preset").size(12.0).color(t.muted))
+                                    .on_hover_text(
+                                        "Buffer menahan audio sejenak sebelum diputar agar suara tidak putus-putus.\nBuffer lebih besar = lebih stabil, namun delay sedikit lebih tinggi.",
+                                    );
+                                bounded_combobox(
+                                    ui,
+                                    format!("buf_{}", dev.device_id.0),
+                                    buffer_preset_label(&dev.buffer_preset),
+                                    155.0,
+                                    Some(&buf_tip),
+                                    |ui| {
+                                        for (key, label, desc) in BUFFER_PRESETS {
+                                            let selected = dev.buffer_preset == *key;
+                                            if ui
+                                                .selectable_label(selected, *label)
+                                                .on_hover_text(*desc)
+                                                .clicked()
+                                                && !selected
+                                            {
+                                                next_preset = Some((*key).to_string());
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                             if let Some(preset) = next_preset {
                                 dev.buffer_preset = preset.clone();
                                 actions.push(UiAction::SyncPhoneSettings {
@@ -1262,34 +1422,134 @@ fn render_devices_and_audio_tab(
                                 });
                             }
 
-                            ui.add_space(10.0);
-                            ui.label(RichText::new("Gain").size(12.0).color(t.muted));
-                            let gain_resp = ui.add(
-                                egui::Slider::new(&mut dev.gain_db, -24.0..=12.0)
-                                    .step_by(0.5)
-                                    .suffix(" dB"),
-                            );
-                            let gain_diff = (dev.gain_db - dev.last_gain_sent).abs() >= 0.05;
-                            let should_flush_gain = gain_diff
-                                && (gain_resp.drag_stopped()
-                                    || !gain_resp.dragged()
-                                    || dev.last_gain_sent_at.elapsed()
-                                        >= Duration::from_millis(60));
-                            if should_flush_gain {
-                                dev.last_gain_sent = dev.gain_db;
-                                dev.last_gain_sent_at = Instant::now();
-                                actions.push(UiAction::SyncPhoneSettings {
-                                    device_id: dev.device_id.clone(),
-                                    settings: SyncedPhoneSettings {
-                                        gain_db: Some(dev.gain_db),
-                                        ..Default::default()
-                                    },
-                                });
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new("Gain").size(12.0).color(t.muted));
+                                ui.spacing_mut().slider_width =
+                                    (ui.available_width() - 120.0).clamp(100.0, 155.0);
+                                let gain_resp = ui.add(
+                                    egui::Slider::new(&mut dev.gain_db, -24.0..=12.0)
+                                        .step_by(0.5)
+                                        .suffix(" dB"),
+                                );
+                                let gain_diff = (dev.gain_db - dev.last_gain_sent).abs() >= 0.05;
+                                let should_flush_gain = gain_diff
+                                    && (gain_resp.drag_stopped()
+                                        || !gain_resp.dragged()
+                                        || dev.last_gain_sent_at.elapsed()
+                                            >= Duration::from_millis(60));
+                                if should_flush_gain {
+                                    dev.last_gain_sent = dev.gain_db;
+                                    dev.last_gain_sent_at = Instant::now();
+                                    actions.push(UiAction::SyncPhoneSettings {
+                                        device_id: dev.device_id.clone(),
+                                        settings: SyncedPhoneSettings {
+                                            gain_db: Some(dev.gain_db),
+                                            ..Default::default()
+                                        },
+                                    });
+                                }
+                            });
+                        });
+
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                            let slider_w = (ui.available_width() - 190.0).clamp(110.0, 180.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new("Volume HP").size(12.0).color(t.muted))
+                                    .on_hover_text(
+                                        "Mengatur volume media perangkat Android secara langsung (sinkron dua arah dengan tombol volume fisik HP).",
+                                    );
+                                ui.spacing_mut().slider_width = slider_w;
+                                if let Some(mut vol_pct) = dev.media_volume_pct {
+                                    let vol_resp = ui
+                                        .add(
+                                            egui::Slider::new(&mut vol_pct, 0.0..=100.0)
+                                                .step_by(1.0)
+                                                .fixed_decimals(0)
+                                                .suffix("%"),
+                                        )
+                                        .on_hover_text(
+                                            "Geser untuk mengatur volume media HP Android (0%–100%).",
+                                        );
+                                    dev.dragging_media_volume = vol_resp.dragged();
+                                    dev.media_volume_pct = Some(vol_pct);
+                                    if vol_pct > 0.0 {
+                                        dev.pre_mute_media_vol_pct = vol_pct;
+                                    }
+
+                                    let vol_diff =
+                                        (vol_pct - dev.last_media_vol_sent_pct).abs() >= 0.5;
+                                    let should_flush_vol = vol_diff
+                                        && (vol_resp.drag_stopped()
+                                            || !vol_resp.dragged()
+                                            || dev.last_media_vol_sent_at.elapsed()
+                                                >= Duration::from_millis(60));
+                                    if should_flush_vol {
+                                        dev.last_media_vol_sent_pct = vol_pct;
+                                        dev.last_media_vol_sent_at = Instant::now();
+                                        actions.push(UiAction::SyncPhoneSettings {
+                                            device_id: dev.device_id.clone(),
+                                            settings: SyncedPhoneSettings {
+                                                media_volume: Some(
+                                                    (vol_pct / 100.0).clamp(0.0, 1.0),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        });
+                                    }
+                                } else {
+                                    dev.dragging_media_volume = false;
+                                    let mut placeholder = 0.0_f32;
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Slider::new(&mut placeholder, 0.0..=100.0)
+                                            .fixed_decimals(0)
+                                            .suffix("%"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Menunggu sinkronisasi volume media dari HP (butuh aplikasi Android versi terbaru).",
+                                    );
+                                }
+                            });
+
+                            if let Some(vol_pct) = dev.media_volume_pct {
+                                let is_muted = vol_pct <= 0.0;
+                                let mute_label = if is_muted { "Nyalakan" } else { "Bisu" };
+                                if secondary_button(ui, mute_label, t)
+                                    .on_hover_text(if is_muted {
+                                        "Kembalikan volume media HP ke tingkat sebelumnya."
+                                    } else {
+                                        "Bisukan volume media HP ke 0%."
+                                    })
+                                    .clicked()
+                                {
+                                    let next_pct = if is_muted {
+                                        dev.pre_mute_media_vol_pct.clamp(10.0, 100.0)
+                                    } else {
+                                        dev.pre_mute_media_vol_pct = vol_pct;
+                                        0.0
+                                    };
+                                    dev.media_volume_pct = Some(next_pct);
+                                    dev.last_media_vol_sent_pct = next_pct;
+                                    dev.last_media_vol_sent_at = Instant::now();
+                                    dev.dragging_media_volume = false;
+                                    actions.push(UiAction::SyncPhoneSettings {
+                                        device_id: dev.device_id.clone(),
+                                        settings: SyncedPhoneSettings {
+                                            media_volume: Some((next_pct / 100.0).clamp(0.0, 1.0)),
+                                            ..Default::default()
+                                        },
+                                    });
+                                }
                             }
                         });
 
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(14.0, 6.0);
                             if ui
                                 .checkbox(
                                     &mut dev.match_pc_volume,
@@ -1308,7 +1568,6 @@ fn render_devices_and_audio_tab(
                                 });
                             }
 
-                            ui.add_space(14.0);
                             let exclusive_locked = dev.exclusive_supported == Some(false);
                             if exclusive_locked {
                                 dev.exclusive_mode = false;
@@ -1349,32 +1608,61 @@ fn render_devices_and_audio_tab(
 
     // ── Section 2: Capturable PC Audio Processes (Volume Mixer aligned) ─────
     section_card(ui, t, |ui| {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
+        if ui.available_width() >= 470.0 {
+            fluid_wrapping_row(
+                ui,
+                10.0,
+                |ui| {
+                    if secondary_button(ui, "Segarkan Daftar", t).clicked() {
+                        actions.push(UiAction::RefreshDiagnostics);
+                    }
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut state.show_all_processes,
+                        RichText::new("Semua proses").size(12.0).color(t.muted),
+                    );
+                },
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Aplikasi Audio di Volume Mixer")
+                                .size(15.0)
+                                .strong()
+                                .color(t.ink),
+                        )
+                        .wrap(),
+                    );
+                },
+            );
+        } else {
+            ui.add(
+                egui::Label::new(
                     RichText::new("Aplikasi Audio di Volume Mixer")
                         .size(15.0)
                         .strong()
                         .color(t.ink),
-                );
-                let subtitle = if state.show_all_processes {
-                    "Menampilkan semua proses PC (arahkan kursor ke item untuk melihat PID)."
-                } else {
-                    "Selaras dengan Windows Volume Mixer: hanya aplikasi dengan sesi audio aktif."
-                };
-                ui.label(RichText::new(subtitle).size(12.0).color(t.muted));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary_button(ui, "Segarkan Daftar", t).clicked() {
-                    actions.push(UiAction::RefreshDiagnostics);
-                }
-                ui.add_space(8.0);
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(
                     &mut state.show_all_processes,
                     RichText::new("Semua proses").size(12.0).color(t.muted),
                 );
+                if secondary_button(ui, "Segarkan Daftar", t).clicked() {
+                    actions.push(UiAction::RefreshDiagnostics);
+                }
             });
-        });
+        }
+
+        ui.add_space(4.0);
+        let subtitle = if state.show_all_processes {
+            "Menampilkan semua proses PC (arahkan kursor ke item untuk melihat PID)."
+        } else {
+            "Selaras dengan Windows Volume Mixer: hanya aplikasi dengan sesi audio aktif."
+        };
+        ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(t.muted)).wrap());
 
         ui.add_space(12.0);
         if visible_processes.is_empty() {
@@ -1519,12 +1807,70 @@ fn render_connected_empty_state(
         .fill(t.sidebar_bg)
         .stroke(stroke(1.0, t.border_control))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(20, 18))
+        .inner_margin(Margin::symmetric(18, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(payload) = qr_payload {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
+                let side_by_side = ui.available_width() >= 520.0;
+                if side_by_side {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(138.0, 0.0),
+                            Layout::top_down(Align::Center),
+                            |ui| {
+                                render_qr_code_widget(ui, qr_cache, payload, 134.0);
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Scan QR di Android")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(t.muted),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
+                        ui.add_space(16.0);
+                        let right_w = ui.available_width().max(180.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(right_w);
+                                draw_pc_to_phone_illustration(ui, t);
+                                ui.add_space(8.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Belum ada HP yang terhubung")
+                                            .size(14.0)
+                                            .strong()
+                                            .color(t.ink),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(3.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Buka aplikasi Gemacast di Android, ketuk Scan QR untuk langsung terhubung, atau pilih PC ini dari daftar otomatis.",
+                                        )
+                                        .size(12.0)
+                                        .color(t.muted),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(10.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    subtle_pill(ui, "1. Scan QR / Wi-Fi LAN", t.card_bg, t.muted);
+                                    subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
+                                    subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
+                                });
+                            },
+                        );
+                    });
+                } else {
+                    ui.vertical_centered(|ui| {
                         render_qr_code_widget(ui, qr_cache, payload, 134.0);
                         ui.add_space(6.0);
                         ui.label(
@@ -1533,60 +1879,65 @@ fn render_connected_empty_state(
                                 .strong()
                                 .color(t.muted),
                         );
-                    });
-                    ui.add_space(18.0);
-                    ui.vertical(|ui| {
-                        draw_pc_to_phone_illustration(ui, t);
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Belum ada HP yang terhubung")
-                                .size(14.0)
-                                .strong()
-                                .color(t.ink),
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Belum ada HP yang terhubung")
+                                    .size(14.0)
+                                    .strong()
+                                    .color(t.ink),
+                            )
+                            .wrap(),
                         );
                         ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(
-                                "Buka aplikasi Gemacast di Android, ketuk Scan QR untuk langsung terhubung, atau pilih PC ini dari daftar otomatis.",
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Buka aplikasi Gemacast di Android, ketuk Scan QR untuk langsung terhubung, atau pilih PC ini dari daftar otomatis.",
+                                )
+                                .size(12.0)
+                                .color(t.muted),
                             )
-                            .size(12.0)
-                            .color(t.muted),
+                            .wrap(),
                         );
                         ui.add_space(10.0);
-                        ui.horizontal_wrapped(|ui| {
-                            subtle_pill(ui, "1. Scan QR / Wi-Fi LAN", t.card_bg, t.muted);
-                            subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
-                            subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
-                        });
                     });
-                });
+                    ui.horizontal_wrapped(|ui| {
+                        subtle_pill(ui, "1. Scan QR / Wi-Fi LAN", t.card_bg, t.muted);
+                        subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
+                        subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
+                    });
+                }
             } else {
                 ui.vertical_centered(|ui| {
                     draw_pc_to_phone_illustration(ui, t);
                     ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Belum ada HP yang terhubung")
-                            .size(14.0)
-                            .strong()
-                            .color(t.ink),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Belum ada HP yang terhubung")
+                                .size(14.0)
+                                .strong()
+                                .color(t.ink),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(
-                            "Buka aplikasi Gemacast di Android lalu pilih PC ini untuk mulai mengalirkan audio.",
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Buka aplikasi Gemacast di Android lalu pilih PC ini untuk mulai mengalirkan audio.",
+                            )
+                            .size(12.0)
+                            .color(t.muted),
                         )
-                        .size(12.0)
-                        .color(t.muted),
+                        .wrap(),
                     );
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let total_w = 270.0;
-                        let pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
-                        ui.add_space(pad);
-                        subtle_pill(ui, "1. Wi-Fi LAN", t.card_bg, t.muted);
-                        subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
-                        subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
-                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    subtle_pill(ui, "1. Wi-Fi LAN", t.card_bg, t.muted);
+                    subtle_pill(ui, "2. USB Tethering", t.card_bg, t.muted);
+                    subtle_pill(ui, "3. USB ADB", t.card_bg, t.muted);
                 });
             }
         });
@@ -1683,36 +2034,46 @@ fn render_mixer_process_row(
         let mut child_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(inner_rect)
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::right_to_left(Align::Center)),
         );
 
-        // App icon dot + name (clean, no raw PID clutter)
-        let icon_color = if has_audio_session {
-            t.emerald
+        // Right-aligned modern audio activity indicator allocated first so long process names never clip it
+        if has_audio_session {
+            child_ui.label(
+                RichText::new("Audio Aktif")
+                    .size(11.5)
+                    .strong()
+                    .color(t.emerald),
+            );
+            child_ui.add_space(6.0);
+            draw_audio_bars(&mut child_ui, t.emerald, true);
         } else {
-            t.subtle
-        };
-        draw_status_dot(&mut child_ui, icon_color, false);
-        child_ui.add_space(4.0);
-        child_ui.label(RichText::new(name).size(13.0).strong().color(t.ink));
+            child_ui.label(RichText::new("Tanpa Audio").size(11.5).color(t.subtle));
+            child_ui.add_space(6.0);
+            draw_audio_bars(&mut child_ui, t.subtle, false);
+        }
 
-        // Right-aligned modern audio activity indicator
-        child_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if has_audio_session {
-                ui.label(
-                    RichText::new("Audio Aktif")
-                        .size(11.5)
-                        .strong()
-                        .color(t.emerald),
+        child_ui.add_space(10.0);
+        let left_w = child_ui.available_width().max(40.0);
+        child_ui.allocate_ui_with_layout(
+            Vec2::new(left_w, inner_rect.height()),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_max_width(left_w);
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                let icon_color = if has_audio_session {
+                    t.emerald
+                } else {
+                    t.subtle
+                };
+                draw_status_dot(ui, icon_color, false);
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(RichText::new(name).size(13.0).strong().color(t.ink))
+                        .truncate(),
                 );
-                ui.add_space(6.0);
-                draw_audio_bars(ui, t.emerald, true);
-            } else {
-                ui.label(RichText::new("Tanpa Audio").size(11.5).color(t.subtle));
-                ui.add_space(6.0);
-                draw_audio_bars(ui, t.subtle, false);
-            }
-        });
+            },
+        );
     }
 
     response.on_hover_text(format!("{name} · PID {pid}"));
@@ -1726,12 +2087,15 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                 .strong()
                 .color(t.ink),
         );
-        ui.label(
-            RichText::new(
-                "Scan QR Code di bawah lewat tombol Scan QR di aplikasi Gemacast Android untuk langsung terhubung, atau salin alamat IP secara manual.",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Scan QR Code di bawah lewat tombol Scan QR di aplikasi Gemacast Android untuk langsung terhubung, atau salin alamat IP secara manual.",
+                )
+                .size(12.0)
+                .color(t.muted),
             )
-            .size(12.0)
-            .color(t.muted),
+            .wrap(),
         );
         ui.add_space(14.0);
 
@@ -1770,16 +2134,22 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                         ui.vertical_centered(|ui| {
                             render_qr_code_widget(ui, qr_cache, payload, 168.0);
                             ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("Scan untuk Hubung Cepat")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(t.ink),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Scan untuk Hubung Cepat")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(t.ink),
+                                )
+                                .wrap(),
                             );
-                            ui.label(
-                                RichText::new("Otomatis mencoba IP Wi-Fi / USB PC ini")
-                                    .size(11.0)
-                                    .color(t.muted),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Otomatis mencoba IP Wi-Fi / USB PC ini")
+                                        .size(11.0)
+                                        .color(t.muted),
+                                )
+                                .wrap(),
                             );
                         });
                     });
@@ -1787,6 +2157,7 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
 
             let render_ip_rows = |ui: &mut egui::Ui, copied_ip: &mut Option<String>| {
                 for (idx, iface) in state.snapshot.network_interfaces.iter().enumerate() {
+                    let iface_meta = format!("{} · {}", iface.name, iface.kind);
                     egui::Frame::NONE
                         .fill(t.sidebar_bg)
                         .stroke(stroke(1.0, t.border_control))
@@ -1794,9 +2165,17 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                         .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
+                            fluid_wrapping_row(
+                                ui,
+                                10.0,
+                                |ui| {
+                                    if secondary_button(ui, "Salin IP", t).clicked() {
+                                        *copied_ip = Some(iface.address.clone());
+                                    }
+                                },
+                                |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         ui.label(
                                             RichText::new(&iface.address)
                                                 .monospace()
@@ -1808,25 +2187,22 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                                             subtle_pill(ui, "Utama", t.emerald_soft, t.emerald);
                                         }
                                     });
-                                    ui.label(
-                                        RichText::new(format!("{} · {}", iface.name, iface.kind))
-                                            .size(11.5)
-                                            .color(t.muted),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if secondary_button(ui, "Salin IP", t).clicked() {
-                                        *copied_ip = Some(iface.address.clone());
-                                    }
-                                });
-                            });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&iface_meta).size(11.5).color(t.muted),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&iface_meta);
+                                },
+                            );
                         });
                     ui.add_space(6.0);
                 }
             };
 
             let qr_inner_w = 212.0_f32;
-            let side_by_side = qr_payload.is_some() && ui.available_width() >= 520.0;
+            let side_by_side = qr_payload.is_some() && ui.available_width() >= 600.0;
 
             if side_by_side {
                 ui.horizontal_top(|ui| {
@@ -1866,12 +2242,15 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                 .strong()
                 .color(t.ink),
         );
-        ui.label(
-            RichText::new(
-                "Pastikan firewall mengizinkan port LAN di bawah; mode ADB menggunakan port forwarding lokal otomatis.",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Pastikan firewall mengizinkan port LAN di bawah; mode ADB menggunakan port forwarding lokal otomatis.",
+                )
+                .size(12.0)
+                .color(t.muted),
             )
-            .size(12.0)
-            .color(t.muted),
+            .wrap(),
         );
         ui.add_space(12.0);
 
@@ -1894,17 +2273,11 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                 .inner_margin(Margin::symmetric(12, 9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{port}/{proto}"))
-                                .monospace()
-                                .size(12.5)
-                                .strong()
-                                .color(t.ink),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(desc).size(12.0).color(t.muted));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    fluid_single_line_row(
+                        ui,
+                        20.0,
+                        10.0,
+                        |ui| {
                             if state.is_broadcasting {
                                 ui.label(
                                     RichText::new("Aktif").size(11.5).strong().color(t.emerald),
@@ -1914,8 +2287,23 @@ fn render_network_tab(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut UiStat
                                 ui.label(RichText::new("Siaga").size(11.5).color(t.subtle));
                                 draw_status_dot(ui, t.subtle, false);
                             }
-                        });
-                    });
+                        },
+                        |ui| {
+                            ui.label(
+                                RichText::new(format!("{port}/{proto}"))
+                                    .monospace()
+                                    .size(12.5)
+                                    .strong()
+                                    .color(t.ink),
+                            );
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(desc).size(12.0).color(t.muted))
+                                    .truncate(),
+                            )
+                            .on_hover_text(desc);
+                        },
+                    );
                 });
             ui.add_space(6.0);
         }
@@ -1972,66 +2360,29 @@ fn render_settings_tab(
         ui.add_space(10.0);
         render_output_routing_controls(ui, state, t, actions, "settings_out");
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "Pada mode Pindah ke Output Virtual, Windows otomatis dialihkan ke perangkat virtual (misal VB-CABLE) saat HP streaming agar speaker fisik tetap hening meski volume PC diubah, lalu dikembalikan otomatis saat selesai.",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Pada mode Pindah ke Output Virtual, Windows otomatis dialihkan ke perangkat virtual (misal VB-CABLE) saat HP streaming agar speaker fisik tetap hening meski volume PC diubah, lalu dikembalikan otomatis saat selesai.",
+                )
+                .size(11.5)
+                .color(t.muted),
             )
-            .size(11.5)
-            .color(t.muted),
+            .wrap(),
         );
 
         ui.add_space(12.0);
         subtle_divider(ui, t);
         ui.add_space(10.0);
 
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Pembaruan Aplikasi")
-                    .size(13.0)
-                    .strong()
-                    .color(t.ink),
-            );
-            ui.add_space(4.0);
-            match &state.update_state {
-                UpdateUiState::Idle => {
-                    ui.label(
-                        RichText::new(format!("Versi v{}", env!("CARGO_PKG_VERSION")))
-                            .size(12.0)
-                            .color(t.muted),
-                    );
-                }
-                UpdateUiState::Checking => {
-                    draw_status_dot(ui, t.info, false);
-                    ui.label(RichText::new("Memeriksa...").size(12.0).color(t.info));
-                }
-                UpdateUiState::UpToDate => {
-                    draw_status_dot(ui, t.emerald, false);
-                    ui.label(
-                        RichText::new("Sudah terbaru")
-                            .size(12.0)
-                            .strong()
-                            .color(t.emerald),
-                    );
-                }
-                UpdateUiState::Ready { version, .. } => {
-                    draw_status_dot(ui, t.emerald, true);
-                    ui.label(
-                        RichText::new(format!("Siap v{version}"))
-                            .size(12.0)
-                            .strong()
-                            .color(t.emerald),
-                    );
-                }
-                UpdateUiState::Failed(msg) => {
-                    ui.label(
-                        RichText::new(format!("Gagal: {msg}"))
-                            .size(12.0)
-                            .color(t.danger),
-                    );
-                }
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let update_failed_msg = match &state.update_state {
+            UpdateUiState::Failed(msg) => Some(msg.clone()),
+            _ => None,
+        };
+        fluid_wrapping_row(
+            ui,
+            10.0,
+            |ui| {
                 if matches!(state.update_state, UpdateUiState::Ready { .. }) {
                     if primary_accent_button(ui, "Pasang Pembaruan", t).clicked() {
                         actions.push(UiAction::InstallUpdate);
@@ -2039,53 +2390,165 @@ fn render_settings_tab(
                 } else if secondary_button(ui, "Cek Pembaruan", t).clicked() {
                     actions.push(UiAction::CheckForUpdates);
                 }
-            });
-        });
+            },
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new("Pembaruan Aplikasi")
+                            .size(13.0)
+                            .strong()
+                            .color(t.ink),
+                    );
+                    match &state.update_state {
+                        UpdateUiState::Idle => {
+                            ui.label(
+                                RichText::new(format!("Versi v{}", env!("CARGO_PKG_VERSION")))
+                                    .size(12.0)
+                                    .color(t.muted),
+                            );
+                        }
+                        UpdateUiState::Checking => {
+                            draw_status_dot(ui, t.info, false);
+                            ui.label(RichText::new("Memeriksa...").size(12.0).color(t.info));
+                        }
+                        UpdateUiState::UpToDate => {
+                            draw_status_dot(ui, t.emerald, false);
+                            ui.label(
+                                RichText::new("Sudah terbaru")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(t.emerald),
+                            );
+                        }
+                        UpdateUiState::Ready { version, .. } => {
+                            draw_status_dot(ui, t.emerald, true);
+                            ui.label(
+                                RichText::new(format!("Siap v{version}"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(t.emerald),
+                            );
+                        }
+                        UpdateUiState::Failed(_) => {
+                            draw_status_dot(ui, t.danger, false);
+                            ui.label(
+                                RichText::new("Gagal memeriksa")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(t.danger),
+                            );
+                        }
+                    }
+                });
+            },
+        );
+        if let Some(msg) = update_failed_msg {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Detail: {msg}"))
+                        .size(11.5)
+                        .color(t.danger),
+                )
+                .wrap(),
+            );
+        }
 
         ui.add_space(12.0);
         subtle_divider(ui, t);
         ui.add_space(10.0);
 
-        let config_path = crate::config::config_path();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
+        let config_path_str = crate::config::config_path().display().to_string();
+        fluid_wrapping_row(
+            ui,
+            10.0,
+            |ui| {
+                if secondary_button(ui, "Buka Folder Config", t).clicked() {
+                    actions.push(UiAction::OpenConfigFolder);
+                }
+            },
+            |ui| {
                 ui.label(
                     RichText::new("File Konfigurasi")
                         .size(12.5)
                         .strong()
                         .color(t.ink),
                 );
-                ui.label(
-                    RichText::new(config_path.display().to_string())
-                        .monospace()
-                        .size(11.5)
-                        .color(t.muted),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary_button(ui, "Buka Folder Config", t).clicked() {
-                    actions.push(UiAction::OpenConfigFolder);
-                }
-            });
-        });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&config_path_str)
+                            .monospace()
+                            .size(11.5)
+                            .color(t.muted),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&config_path_str);
+            },
+        );
     });
 
     ui.add_space(14.0);
 
     // ── Trusted Devices ─────────────────────────────────────────────────────
     section_card(ui, t, |ui| {
-        ui.label(
-            RichText::new("Perangkat Dipercaya")
-                .size(15.0)
-                .strong()
-                .color(t.ink),
+        let total_trusted = state.snapshot.trusted_devices.len();
+        let offline_trusted = state
+            .snapshot
+            .trusted_devices
+            .iter()
+            .filter(|d| !state.connected_devices.contains_key(&d.device_id.0))
+            .count();
+
+        fluid_wrapping_row(
+            ui,
+            10.0,
+            |ui| {
+                if offline_trusted > 0
+                    && secondary_button(
+                        ui,
+                        &format!("Bersihkan Tidak Aktif ({offline_trusted})"),
+                        t,
+                    )
+                    .on_hover_text(
+                        "Hapus semua entri perangkat lama yang sedang tidak terhubung (perangkat yang sedang aktif tetap dipertahankan).",
+                    )
+                    .clicked()
+                {
+                    actions.push(UiAction::ForgetInactiveTrustedDevices);
+                }
+            },
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new("Perangkat Dipercaya")
+                            .size(15.0)
+                            .strong()
+                            .color(t.ink),
+                    );
+                    if total_trusted > 0 {
+                        subtle_pill(
+                            ui,
+                            &format!("{total_trusted} tersimpan"),
+                            t.control_bg,
+                            t.muted,
+                        );
+                    }
+                });
+            },
         );
-        ui.label(
-            RichText::new(
-                "HP yang sudah disetujui pairing-nya. Menghapus perangkat akan memutus koneksinya dan meminta pairing ulang.",
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "HP yang sudah disetujui pairing-nya. Menghapus perangkat akan memutus koneksinya dan meminta pairing ulang.",
+                )
+                .size(12.0)
+                .color(t.muted),
             )
-            .size(12.0)
-            .color(t.muted),
+            .wrap(),
         );
         ui.add_space(12.0);
 
@@ -2097,28 +2560,17 @@ fn render_settings_tab(
             );
         } else {
             for dev in &state.snapshot.trusted_devices {
+                let is_connected = state.connected_devices.contains_key(&dev.device_id.0);
                 egui::Frame::NONE
                     .fill(t.control_bg)
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(&dev.device_name)
-                                        .size(13.5)
-                                        .strong()
-                                        .color(t.ink),
-                                );
-                                ui.label(
-                                    RichText::new(&dev.device_id.0)
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(t.muted),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        fluid_wrapping_row(
+                            ui,
+                            10.0,
+                            |ui| {
                                 let forget_btn = egui::Button::new(
                                     RichText::new("Hapus").size(12.0).strong().color(t.danger),
                                 )
@@ -2139,11 +2591,130 @@ fn render_settings_tab(
                                     actions
                                         .push(UiAction::ForgetTrustedDevice(dev.device_id.clone()));
                                 }
-                            });
-                        });
+                            },
+                            |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&dev.device_name)
+                                                .size(13.5)
+                                                .strong()
+                                                .color(t.ink),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&dev.device_name);
+                                    if is_connected {
+                                        subtle_pill(ui, "Terhubung", t.emerald_soft, t.emerald);
+                                    } else {
+                                        subtle_pill(ui, "Offline", t.sidebar_bg, t.subtle);
+                                    }
+                                });
+                                let id_tip = if is_connected {
+                                    format!("ID Perangkat (aktif): {}", dev.device_id.0)
+                                } else {
+                                    format!("ID Perangkat: {}", dev.device_id.0)
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&dev.device_id.0)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(t.muted),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(id_tip);
+                            },
+                        );
                     });
                 ui.add_space(6.0);
             }
+        }
+    });
+}
+
+/// Allocates a single-line fluid row where the right-hand controls are placed first
+/// and the left-hand content is clipped/truncated to the exact remaining width so
+/// nothing can ever collide with or push the right-side controls outside card borders.
+fn fluid_single_line_row(
+    ui: &mut egui::Ui,
+    row_height: f32,
+    gap: f32,
+    right: impl FnOnce(&mut egui::Ui),
+    left: impl FnOnce(&mut egui::Ui),
+) {
+    let total_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(total_w, row_height),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            right(ui);
+            ui.add_space(gap);
+            let left_w = ui.available_width().max(40.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, row_height),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(left_w);
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    left(ui);
+                },
+            );
+        },
+    );
+}
+
+/// Allocates a multi-line fluid row where right-aligned actions are allocated first
+/// (top-aligned via `Align::Min` so row height grows naturally without vertical-centering
+/// explosions) and left-hand content wraps strictly inside the remaining width.
+fn fluid_wrapping_row(
+    ui: &mut egui::Ui,
+    gap: f32,
+    right: impl FnOnce(&mut egui::Ui),
+    left: impl FnOnce(&mut egui::Ui),
+) {
+    let total_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(total_w, 0.0),
+        Layout::right_to_left(Align::Min),
+        |ui| {
+            right(ui);
+            ui.add_space(gap);
+            let left_w = ui.available_width().max(60.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 0.0),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.set_max_width(left_w);
+                    left(ui);
+                },
+            );
+        },
+    );
+}
+
+/// Renders a ComboBox whose displayed width is strictly clamped to both `desired_width`
+/// and the currently available width, truncating long labels cleanly with an optional tooltip.
+fn bounded_combobox(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    selected_text: impl Into<egui::WidgetText>,
+    desired_width: f32,
+    hover_text: Option<&str>,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let clamped_w = desired_width.min(ui.available_width().max(120.0));
+    ui.scope(|ui| {
+        ui.set_max_width(clamped_w);
+        let resp = egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(selected_text)
+            .width(clamped_w)
+            .truncate()
+            .show_ui(ui, add_contents);
+        if let Some(tip) = hover_text {
+            resp.response.on_hover_text(tip);
         }
     });
 }
@@ -2162,7 +2733,7 @@ fn empty_box(ui: &mut egui::Ui, t: &Theme, text: &str) {
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).size(12.5).color(t.muted));
+            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(t.muted)).wrap());
         });
 }
 
@@ -2340,6 +2911,11 @@ mod tests {
             gain_db: 0.0,
             last_gain_sent: 0.0,
             last_gain_sent_at: Instant::now(),
+            media_volume_pct: None,
+            last_media_vol_sent_pct: 50.0,
+            last_media_vol_sent_at: Instant::now(),
+            dragging_media_volume: false,
+            pre_mute_media_vol_pct: 50.0,
             match_pc_volume: false,
             exclusive_mode: true,
             exclusive_supported: None,
@@ -2399,5 +2975,32 @@ mod tests {
     #[test]
     fn qr_payload_is_none_without_ips() {
         assert_eq!(build_qr_connect_payload("Usika", &[]), None);
+    }
+
+    #[test]
+    fn media_volume_syncs_and_ignores_updates_while_dragging() {
+        let mut dev = make_device_view();
+        dev.apply_synced_settings(SyncedPhoneSettings {
+            media_volume: Some(0.67),
+            ..Default::default()
+        });
+        assert_eq!(dev.media_volume_pct, Some(67.0));
+        assert_eq!(dev.pre_mute_media_vol_pct, 67.0);
+
+        // Remote updates while user is actively dragging must not yank the slider.
+        dev.dragging_media_volume = true;
+        dev.apply_synced_settings(SyncedPhoneSettings {
+            media_volume: Some(0.20),
+            ..Default::default()
+        });
+        assert_eq!(dev.media_volume_pct, Some(67.0));
+
+        // Once dragging ends, remote updates apply and clamp safely.
+        dev.dragging_media_volume = false;
+        dev.apply_synced_settings(SyncedPhoneSettings {
+            media_volume: Some(1.5),
+            ..Default::default()
+        });
+        assert_eq!(dev.media_volume_pct, Some(100.0));
     }
 }

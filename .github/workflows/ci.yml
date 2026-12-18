@@ -123,9 +123,9 @@ jobs:
         if: matrix.target == 'android'
         env:
           TAURI_ANDROID_PROJECT_PATH: ${{ github.workspace }}/gemacast-mobile/src-tauri/gen/android
-          WRY_ANDROID_PACKAGE: com.usikadesu.gemacast
+          WRY_ANDROID_PACKAGE: com.usika.gemacast
           WRY_ANDROID_LIBRARY: gemacast_mobile_lib
-          WRY_ANDROID_KOTLIN_FILES_OUT_DIR: ${{ github.workspace }}/gemacast-mobile/src-tauri/gen/android/app/src/main/java/com/usikadesu/gemacast/generated
+          WRY_ANDROID_KOTLIN_FILES_OUT_DIR: ${{ github.workspace }}/gemacast-mobile/src-tauri/gen/android/app/src/main/java/com/usika/gemacast/generated
         run: |
           cargo install cargo-ndk --locked
           mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"

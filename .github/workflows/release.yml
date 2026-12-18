@@ -287,8 +287,8 @@ jobs:
             local pkg
             pkg=$("$BUILD_TOOLS/aapt" dump badging "$out" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
             echo "Verified $(basename "$out") -> package=$pkg"
-            if [[ "$pkg" != "com.usikadesu.gemacast" ]]; then
-              echo "::error::Expected package com.usikadesu.gemacast, got '$pkg'"
+            if [[ "$pkg" != "com.usika.gemacast" ]]; then
+              echo "::error::Expected package com.usika.gemacast, got '$pkg'"
               exit 1
             fi
           }
@@ -390,7 +390,7 @@ jobs:
           ### Highlights
           See [CHANGELOG.md](https://github.com/${REPO}/blob/${TAG}/CHANGELOG.md) for the full list of changes and improvements over upstream v0.6.0.
 
-          > **Note on Android Package ID:** Starting in v0.7.0, Gemacast Revived uses package ID \`com.usikadesu.gemacast\` so it can be installed cleanly alongside upstream Gemacast without signature conflicts.
+          > **Note on Android Package ID:** Gemacast Revived uses package ID \`com.usika.gemacast\` so it can be installed cleanly alongside upstream Gemacast without signature conflicts.
           EOF
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then

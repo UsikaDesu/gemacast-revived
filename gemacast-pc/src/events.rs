@@ -285,6 +285,8 @@ pub enum AppCommand {
     },
     /// Remove a device from the persistent trusted list (and disconnect it if active).
     ForgetTrustedDevice(DeviceId),
+    /// Remove all currently offline devices from the persistent trusted list.
+    ForgetInactiveTrustedDevices,
     /// Request a fresh [`PanelSnapshot`] (processes, trusted devices, IPs, volume).
     RefreshDiagnostics,
     /// Configure PC output routing mode and optional target virtual output device.

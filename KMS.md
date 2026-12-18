@@ -21,7 +21,7 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
    - Seluruh pengaturan bersama (Sumber Audio, Bitrate, Buffer Preset, Audio Gain `-24..+12 dB`, Match Volume With PC, Exclusive Mode, serta PC Output Mode & Target Device) sinkron dua arah lewat kanal WSS terenkripsi tanpa echo-loop.
 5. **Build APK & Rilis Mandiri di GitHub Actions**:
    - Workflow `.github/workflows/build-android-apk.yml` membangun APK dev pada setiap push ke `main` (tetap mendukung fallback self-signed dev bila secrets kosong).
-   - Workflow `.github/workflows/release.yml` membangun dan mempublikasikan rilis resmi **Windows + Android** (`.msi`, portable `.zip`, signed ARM64 & Universal `.apk`, `updater.json`, dan `SHA256SUMS.txt`) pada tag `v*` dengan package ID fork `com.usikadesu.gemacast` dan wajib memakai persistent Android keystore di GitHub Secrets.
+   - Workflow `.github/workflows/release.yml` membangun dan mempublikasikan rilis resmi **Windows + Android** (`.msi`, portable `.zip`, signed ARM64 & Universal `.apk`, `updater.json`, dan `SHA256SUMS.txt`) pada tag `v*` dengan package ID fork `com.usika.gemacast` dan wajib memakai persistent Android keystore di GitHub Secrets.
 
 ---
 
@@ -65,7 +65,7 @@ Tatanan berikut sudah berjalan, teruji, dan **wajib dipertahankan** pada seluruh
 ### F. Git, Remote, & Kebersihan Repository
 - **JANGAN** pernah mengubah `upstream` (`apirJS/gemacast`) agar bisa di-push; biarkan `no_push`. Semua push hanya ke `origin` (`https://github.com/UsikaDesu/gemacast-revived.git`).
 - **JANGAN** meng-commit folder prototipe sementara, `node_modules/`, binary hasil build (`target/`), keystore privat, atau file log lokal.
-- **JANGAN** mengubah Android `applicationId` (`com.usikadesu.gemacast`) atau MSI `UpgradeCode` (`1CA62685-7DA2-4BA9-8EB1-4E254D016EEC`) setelah `v0.7.0` dirilis ke publik karena akan memutus kompatibilitas upgrade pengguna.
+- **JANGAN** mengubah Android `applicationId` (`com.usika.gemacast`) atau MSI `UpgradeCode` (`1CA62685-7DA2-4BA9-8EB1-4E254D016EEC`) setelah `v0.7.0` dirilis ke publik karena akan memutus kompatibilitas upgrade pengguna.
 
 ---
 
