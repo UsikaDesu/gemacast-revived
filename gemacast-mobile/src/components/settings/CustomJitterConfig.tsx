@@ -79,7 +79,7 @@ function CustomJitterConfigEditor({ renderHelpButton }: CustomJitterConfigProps)
             onChange={(val) => editor.updateField({ staticTargetMs: val ?? null })}
             className="mr-1.5 w-15 rounded-sm border border-border bg-background px-2 py-1 text-right text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary"
           />
-          <span className="text-foreground w-4 text-right">ms</span>
+          <span className="shrink-0 text-right text-foreground">ms</span>
         </div>
       </div>
 

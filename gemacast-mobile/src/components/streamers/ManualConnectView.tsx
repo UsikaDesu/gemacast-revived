@@ -32,20 +32,22 @@ export function ManualConnectView({
       <div className="flex items-center gap-2 pr-2.5">
         <button
           type="button"
-          className="flex flex-1 items-center justify-between px-4 py-3 text-sm font-medium text-card-foreground transition-colors hover:bg-accent/40"
+          className="flex min-h-12 flex-1 items-center justify-start gap-2 px-4 py-3 text-sm font-medium text-card-foreground transition-colors hover:bg-accent/40"
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-controls="manual-connect-form"
         >
-          Connect by Address
+          <span>Connect by Address</span>
           <ChevronDown
             className={`h-4 w-4 text-muted-foreground transition-transform duration-200 ${expanded ? 'rotate-180' : 'rotate-0'}`}
           />
         </button>
 
+        <span aria-hidden="true" className="h-5 w-px shrink-0 bg-border" />
+
         <button
           type="button"
-          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-default)-0.2rem)] border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:bg-accent disabled:pointer-events-none ${scanDisabled && !scanningQr ? 'opacity-50' : ''}`}
+          className={`inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-default border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground transition-all duration-150 hover:bg-accent disabled:pointer-events-none ${scanDisabled && !scanningQr ? 'opacity-50' : ''}`}
           onClick={onScanQr}
           disabled={scanDisabled}
           aria-label="Scan QR"
@@ -65,19 +67,27 @@ export function ManualConnectView({
       >
         <div className="overflow-hidden">
           <div className="flex gap-2 px-4 pb-4 pt-1">
+            <label htmlFor="manual-ip-input" className="sr-only">
+              PC IP address
+            </label>
             <input
+              id="manual-ip-input"
               type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
               value={ip}
               onChange={(event) => onIpChange(event.target.value)}
               onKeyDown={(event) => event.key === 'Enter' && onConnect()}
               placeholder="192.xx.xx.xx"
-              className="flex-1 min-w-0 rounded-[calc(var(--radius-default)-0.2rem)] border border-border bg-background px-3 py-1.5 text-[0.875rem] text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-1 focus:ring-primary"
+              className="min-h-10 flex-1 min-w-0 rounded-default border border-border bg-background px-3 py-2 text-[0.875rem] text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-1 focus:ring-primary"
               disabled={loading}
               tabIndex={expanded ? 0 : -1}
             />
             <button
               type="button"
-              className={`relative inline-flex items-center justify-center whitespace-nowrap rounded-[calc(var(--radius-default)-0.2rem)] border border-border bg-background px-4 py-1.5 text-[0.75rem] font-semibold text-foreground transition-all duration-150 hover:bg-accent disabled:pointer-events-none ${disabled && !loading ? 'opacity-50' : ''}`}
+              className={`relative inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-default border border-border bg-background px-4 py-2 text-xs font-semibold text-foreground transition-all duration-150 hover:bg-accent disabled:pointer-events-none ${disabled && !loading ? 'opacity-50' : ''}`}
               onClick={onConnect}
               disabled={disabled}
               tabIndex={expanded ? 0 : -1}

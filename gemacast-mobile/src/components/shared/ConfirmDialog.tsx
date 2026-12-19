@@ -34,6 +34,9 @@ export function ConfirmDialog({
         bg-popover p-5 text-popover-foreground shadow-xl
         backdrop:bg-black/50
       `}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onCancel();
+      }}
       onClose={(e) => {
         e.stopPropagation();
         onCancel();

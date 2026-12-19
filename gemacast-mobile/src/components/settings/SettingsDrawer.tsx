@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import { ThemeToggle } from './ThemeToggle';
 import { BufferPresetSelect } from './BufferPresetSelect';
 import { CustomJitterConfig } from './CustomJitterConfig';
@@ -20,12 +20,16 @@ import packageJson from '../../../package.json';
 function SectionLabel({
   children,
   helpButton,
+  compact = false,
 }: {
   children: React.ReactNode;
   helpButton?: React.ReactNode;
+  compact?: boolean;
 }) {
   return (
-    <div className="mb-2 flex items-center gap-2 text-[0.8rem] font-semibold tracking-[0.04em] text-muted-foreground">
+    <div
+      className={`${compact ? '' : 'mb-2 '}flex items-center gap-2 text-[0.8rem] font-semibold tracking-[0.04em] text-muted-foreground`}
+    >
       {children}
       {helpButton}
     </div>
@@ -36,7 +40,7 @@ function SectionDivider() {
   return <div className="border-t border-border" />;
 }
 
-export function SettingsDrawer() {
+export function SettingsDrawer({ inline = false }: { inline?: boolean } = {}) {
   const { open, handleOpen, handleClose } = useDrawer('settings');
   const help = useHelpDialog();
   const exclusiveSupported = useAppStore((s) => s.exclusiveSupported);
@@ -49,23 +53,16 @@ export function SettingsDrawer() {
     <>
       <button
         type="button"
-        className="fixed left-5 z-40 flex items-center justify-center rounded-full p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        style={{ top: 'max(1.5rem, env(safe-area-inset-top, 0px))' }}
+        className={
+          inline
+            ? 'inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+            : 'fixed left-4 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+        }
+        style={inline ? undefined : { top: 'max(1rem, env(safe-area-inset-top, 0px))' }}
         onClick={handleOpen}
         aria-label="Open settings"
       >
-        <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M4 6H20M4 12H20M4 18H20" />
-        </svg>
+        <Menu className="h-5 w-5" />
       </button>
 
       <div
@@ -81,18 +78,21 @@ export function SettingsDrawer() {
         `}
       >
         <div
-          className="flex items-center justify-between border-b border-border px-5 py-3"
-          style={{ paddingTop: 'max(1.5rem, env(safe-area-inset-top, 0px))' }}
+          className="grid grid-cols-[2.75rem_1fr_auto] items-center border-b border-border px-4 py-2.5"
+          style={{ paddingTop: 'calc(0.625rem + env(safe-area-inset-top, 0px))' }}
         >
           <button
             type="button"
-            className="text-muted-foreground transition-colors hover:text-foreground"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             onClick={handleClose}
             aria-label="Close Settings"
           >
             <X className="h-5 w-5" />
           </button>
-          <ThemeToggle />
+          <h2 className="text-center text-base font-semibold text-foreground">Settings</h2>
+          <div className="flex items-center justify-end">
+            <ThemeToggle />
+          </div>
         </div>
 
         <div
@@ -141,13 +141,13 @@ export function SettingsDrawer() {
           <SectionDivider />
 
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <SectionLabel helpButton={help.renderHelpButton('exclusive-mode')}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <SectionLabel compact helpButton={help.renderHelpButton('exclusive-mode')}>
                   Exclusive Mode
                 </SectionLabel>
                 {!exclusiveSupported && (
-                  <p className="-mt-1 text-[0.7rem] text-muted-foreground/70">
+                  <p className="mt-0.5 text-[0.7rem] text-muted-foreground">
                     Not supported on this device
                   </p>
                 )}
@@ -155,13 +155,13 @@ export function SettingsDrawer() {
               <ExclusiveToggle />
             </div>
 
-            <div className="flex items-center justify-between">
-              <div>
-                <SectionLabel helpButton={help.renderHelpButton('match-pc-volume')}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <SectionLabel compact helpButton={help.renderHelpButton('match-pc-volume')}>
                   Match Volume With PC
                 </SectionLabel>
                 {!volumeSyncSupported && (
-                  <p className="-mt-1 text-[0.7rem] text-muted-foreground/70">
+                  <p className="mt-0.5 text-[0.7rem] text-muted-foreground">
                     Not reported by this PC
                   </p>
                 )}
@@ -169,15 +169,15 @@ export function SettingsDrawer() {
               <MatchPcVolumeToggle />
             </div>
 
-            <div className="flex items-center justify-between">
-              <SectionLabel helpButton={help.renderHelpButton('keep-screen-on')}>
+            <div className="flex items-center justify-between gap-3">
+              <SectionLabel compact helpButton={help.renderHelpButton('keep-screen-on')}>
                 Keep Screen On
               </SectionLabel>
               <KeepScreenOnToggle />
             </div>
 
-            <div className="flex items-center justify-between">
-              <SectionLabel helpButton={help.renderHelpButton('auto-reconnect')}>
+            <div className="flex items-center justify-between gap-3">
+              <SectionLabel compact helpButton={help.renderHelpButton('auto-reconnect')}>
                 Auto Reconnect
               </SectionLabel>
               <AutoReconnectToggle />

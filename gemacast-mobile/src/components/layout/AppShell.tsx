@@ -14,16 +14,21 @@ export function AppShell() {
   return (
     <>
       <ToastContainer />
-      <SettingsDrawer />
 
       <main
-        className="mx-auto flex h-dvh max-w-lg flex-col gap-6 px-6 overflow-hidden"
+        className="mx-auto flex h-dvh max-w-lg flex-col gap-5 px-5 overflow-hidden"
         style={{
-          paddingTop: 'calc(4rem + env(safe-area-inset-top, 0px))',
-          paddingBottom: 'calc(2rem + env(safe-area-inset-bottom, 0px))',
+          paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))',
+          paddingBottom: 'calc(1.5rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
-        <DeviceInfo />
+        <header className="grid grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-start gap-2">
+          <div className="flex items-center justify-start pt-0.5">
+            <SettingsDrawer inline />
+          </div>
+          <DeviceInfo />
+          <span aria-hidden="true" />
+        </header>
 
         {/* Hidden unless there is a live session to report on. */}
         <ConnectionReadout />

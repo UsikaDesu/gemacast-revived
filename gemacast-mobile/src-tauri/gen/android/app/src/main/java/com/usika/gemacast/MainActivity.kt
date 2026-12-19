@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Color
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -23,6 +24,7 @@ import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -46,6 +48,7 @@ class MainActivity : TauriActivity() {
         private const val TRUSTED_PC_PREFERENCES = "gemacast_trusted_pcs_v1"
         private const val APP_STATE_PREFERENCES = "gemacast_app_state_v1"
         private const val BATTERY_PROMPT_SUPPRESSED_KEY = "battery_prompt_suppressed"
+        private const val THEME_DARK_KEY = "theme_dark"
     }
     private var gemaCastService: GemaCastService? = null
     private var webViewSystemBars: WebViewSystemBars? = null
@@ -740,7 +743,7 @@ class MainActivity : TauriActivity() {
             AlertDialog.Builder(this)
                     .setTitle("Battery Optimization")
                     .setMessage(
-                            "To prevent audio from stuttering, Gemacast needs to be excluded from battery optimizations. Please disable battery optimization for Gemacast in the setting."
+                            "To prevent audio from stuttering, Gemacast needs to be excluded from battery optimizations. Please disable battery optimization for Gemacast in settings."
                     )
                     .setView(checkboxRow)
                     .setPositiveButton("Allow") { _, _ ->
@@ -765,10 +768,38 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    @Keep
+    fun setSystemBarsTheme(dark: Boolean) {
+        try {
+            getSharedPreferences(APP_STATE_PREFERENCES, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(THEME_DARK_KEY, dark)
+                    .apply()
+        } catch (_: Exception) {}
+
+        runOnUiThread {
+            try {
+                val bgColor = Color.parseColor(if (dark) "#22282E" else "#F3F5F5")
+                window.decorView.setBackgroundColor(bgColor)
+                findViewById<android.view.View>(android.R.id.content)?.setBackgroundColor(bgColor)
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         webViewSystemBars = WebViewSystemBars(findViewById(android.R.id.content)).also { it.install() }
+        val savedDark =
+                getSharedPreferences(APP_STATE_PREFERENCES, Context.MODE_PRIVATE)
+                        .getBoolean(THEME_DARK_KEY, true)
+        setSystemBarsTheme(savedDark)
 
         promptBatteryOptimization()
     }

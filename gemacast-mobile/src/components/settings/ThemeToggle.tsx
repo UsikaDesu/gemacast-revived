@@ -14,7 +14,7 @@ export function ThemeToggle() {
     <button
       type="button"
       className={`
-        relative flex h-9 w-9 items-center justify-center rounded-full
+        relative flex h-11 w-11 items-center justify-center rounded-full
         transition-all duration-300 ease-out
         hover:bg-accent active:scale-90
       `}

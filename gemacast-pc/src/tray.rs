@@ -96,18 +96,18 @@ impl TrayManager {
     /// Create the tray icon and initial menu.
     pub fn new() -> Result<Self, tray_icon::Error> {
         let tray_menu = Menu::new();
-        let open_panel_item = MenuItem::new("Open Control Panel", true, None);
-        let broadcast_toggle_item = MenuItem::new("Stop Stream", true, None);
-        let connected_devices_submenu = Submenu::new("Connected Phones", true);
-        let no_devices_placeholder = MenuItem::new("No devices connected yet", false, None);
-        let check_update_menu_item = MenuItem::new("Check for Updates", true, None);
+        let open_panel_item = MenuItem::new("Buka Panel Kontrol", true, None);
+        let broadcast_toggle_item = MenuItem::new("Hentikan Siaran", true, None);
+        let connected_devices_submenu = Submenu::new("HP Terhubung", true);
+        let no_devices_placeholder = MenuItem::new("Belum ada perangkat terhubung", false, None);
+        let check_update_menu_item = MenuItem::new("Cek Pembaruan", true, None);
         let launch_on_startup_item = CheckMenuItem::new(
-            "Launch on Startup",
+            "Jalankan saat Login",
             true,
             crate::autostart::is_autostart_enabled(),
             None,
         );
-        let quit_menu_item = MenuItem::new("Quit", true, None);
+        let quit_menu_item = MenuItem::new("Keluar Aplikasi", true, None);
 
         let _ = connected_devices_submenu.append(&no_devices_placeholder);
 
@@ -234,7 +234,7 @@ impl TrayManager {
         self.remove_update_checking_item();
         self.remove_update_up_to_date_item();
 
-        let item = MenuItem::new(format!("Install Update (v{version})"), true, None);
+        let item = MenuItem::new(format!("Pasang Pembaruan (v{version})"), true, None);
         let sep = PredefinedMenuItem::separator();
 
         let _ = self.tray_menu.prepend(&sep);
@@ -261,7 +261,7 @@ impl TrayManager {
         self.remove_update_checking_item();
         self.remove_update_up_to_date_item();
 
-        let item = MenuItem::new("Update failed — click to retry", true, None);
+        let item = MenuItem::new("Gagal cek pembaruan — klik untuk coba lagi", true, None);
         let sep = PredefinedMenuItem::separator();
 
         let _ = self.tray_menu.prepend(&sep);
@@ -288,7 +288,7 @@ impl TrayManager {
         self.remove_update_checking_item();
         self.remove_update_up_to_date_item();
 
-        let item = MenuItem::new("Checking for updates...", false, None);
+        let item = MenuItem::new("Memeriksa pembaruan...", false, None);
         let sep = PredefinedMenuItem::separator();
 
         let _ = self.tray_menu.prepend(&sep);
@@ -315,7 +315,7 @@ impl TrayManager {
         self.remove_update_checking_item();
         self.remove_update_up_to_date_item();
 
-        let item = MenuItem::new("✓ App is up to date", false, None);
+        let item = MenuItem::new("✓ Aplikasi sudah versi terbaru", false, None);
         let sep = PredefinedMenuItem::separator();
 
         let _ = self.tray_menu.prepend(&sep);

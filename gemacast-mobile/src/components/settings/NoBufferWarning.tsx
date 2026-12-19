@@ -15,6 +15,9 @@ export function NoBufferWarningDialog({
     <dialog
       ref={dialogRef}
       className="fixed inset-0 z-50 m-auto w-[min(90vw,360px)] rounded-lg border border-border bg-popover p-5 text-popover-foreground shadow-xl backdrop:bg-black/50"
+      onClick={(e) => {
+        if (e.target === dialogRef.current) dialogRef.current.close();
+      }}
     >
       <h2 className="mb-2 text-base font-semibold text-foreground">No Buffer Mode</h2>
       <p className="mb-4 text-sm text-muted-foreground">
@@ -42,12 +45,15 @@ export function NoBufferWarningDialog({
         <span className="text-sm text-muted-foreground">Don&apos;t show this again</span>
       </label>
 
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
         <button
           type="button"
-          className="rounded-default bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 active:opacity-80"
-          onClick={handleOk}
+          className="btn btn-secondary"
+          onClick={() => dialogRef.current?.close()}
         >
+          Cancel
+        </button>
+        <button type="button" className="btn btn-primary font-semibold" onClick={handleOk}>
           Ok
         </button>
       </div>

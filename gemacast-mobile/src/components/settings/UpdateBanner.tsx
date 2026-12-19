@@ -10,11 +10,12 @@ export function UpdateBannerView({
 }: ReturnType<typeof useUpdateController>) {
   if (state.status === 'up-to-date' || state.status === 'idle') {
     return (
-      <div className="mb-4 flex items-center justify-between rounded-xl border border-border bg-accent/10 p-4">
+      <div className="surface-card mb-4 flex items-center justify-between gap-3 rounded-lg p-3.5">
         <span className="text-[0.85rem] text-muted-foreground">App is up to date</span>
         <button
+          type="button"
           onClick={checkForUpdates}
-          className="flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-[0.8rem] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+          className="inline-flex min-h-10 items-center gap-2 rounded-default border border-border bg-background px-3.5 py-2 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent/80"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           Check
@@ -24,7 +25,7 @@ export function UpdateBannerView({
   }
 
   return (
-    <div className="mb-4 rounded-xl border border-border bg-accent/30 p-4">
+    <div className="surface-card mb-4 rounded-lg p-3.5">
       {state.status === 'checking' && (
         <div className="flex items-center gap-3 text-muted-foreground">
           <RefreshCw className="h-4 w-4 animate-spin" />
@@ -98,7 +99,7 @@ export function UpdateBannerView({
           </div>
           <button
             type="button"
-            className="flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-[0.8rem] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent/80"
+            className="inline-flex min-h-10 items-center gap-2 rounded-default border border-border bg-background px-3.5 py-2 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent/80"
             onClick={retry}
           >
             <RotateCcw className="h-3.5 w-3.5" />

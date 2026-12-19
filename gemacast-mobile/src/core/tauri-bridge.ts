@@ -145,4 +145,6 @@ export const tauriBridge = {
   checkExclusiveSupport: () => invoke<boolean>('check_exclusive_support'),
 
   scanQrCode: () => invoke<string | null>('scan_qr_code'),
+
+  setSystemBarsTheme: (dark: boolean) => invoke('set_system_bars_theme', { dark }),
 };

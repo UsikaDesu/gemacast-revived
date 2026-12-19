@@ -63,39 +63,45 @@ export function StreamerList() {
             transition: pull > 0 || refreshing ? 'none' : 'transform 200ms ease',
           }}
         >
-          {controller.isEmpty && <EmptyState />}
+          <div className="flex flex-col gap-4 pb-4" aria-label="Discovered streamers">
+            {controller.isEmpty ? (
+              <EmptyState />
+            ) : (
+              <>
+                {controller.knownStreamers.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Known Devices
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {controller.knownStreamers.length}
+                      </span>
+                    </div>
+                    <ul className="flex flex-col gap-2" aria-label="Known devices">
+                      {controller.knownStreamers.map(renderCard)}
+                    </ul>
+                  </div>
+                )}
 
-          <div className="flex flex-col gap-4 pb-2 min-h-80" aria-label="Discovered streamers">
-            {controller.knownStreamers.length > 0 && (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Known Devices
-                  </span>
-                  <span className="text-[11px] text-muted-foreground/80">
-                    {controller.knownStreamers.length}
-                  </span>
-                </div>
-                <ul className="flex flex-col gap-2" aria-label="Known devices">
-                  {controller.knownStreamers.map(renderCard)}
-                </ul>
-              </div>
-            )}
-
-            {controller.unknownStreamers.length > 0 && (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Unknown Devices
-                  </span>
-                  <span className="text-[11px] text-muted-foreground/80">
-                    {controller.unknownStreamers.length}
-                  </span>
-                </div>
-                <ul className="flex flex-col gap-2" aria-label="Unknown devices">
-                  {controller.unknownStreamers.map(renderCard)}
-                </ul>
-              </div>
+                {controller.unknownStreamers.length > 0 && (
+                  <div
+                    className={`flex flex-col gap-2 ${controller.knownStreamers.length > 0 ? 'border-t border-border/60 pt-4' : ''}`}
+                  >
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Unknown Devices
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {controller.unknownStreamers.length}
+                      </span>
+                    </div>
+                    <ul className="flex flex-col gap-2" aria-label="Unknown devices">
+                      {controller.unknownStreamers.map(renderCard)}
+                    </ul>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>

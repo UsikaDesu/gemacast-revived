@@ -360,3 +360,28 @@ pub fn call_native_sync_service(
 
     Ok(())
 }
+
+/// Calls the Android Activity's `setSystemBarsTheme(boolean)` method via JNI so
+/// status & navigation bars always match the user's in-app Light/Dark toggle.
+pub fn call_native_set_system_bars_theme(app: &tauri::AppHandle, dark: bool) -> Result<(), String> {
+    use tauri::Manager;
+
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Failed to find main webview window".to_string())?;
+
+    window
+        .with_webview(move |webview| {
+            webview.jni_handle().exec(move |env, context, _webview| {
+                let _ = env.call_method(
+                    context,
+                    "setSystemBarsTheme",
+                    "(Z)V",
+                    &[jni::objects::JValue::from(dark)],
+                );
+            });
+        })
+        .map_err(|e| format!("WebView JNI execution failed: {}", e))?;
+
+    Ok(())
+}

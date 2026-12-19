@@ -17,15 +17,18 @@ export function HelpDialog({
     <dialog
       ref={dialogRef}
       className="fixed inset-0 z-50 m-auto max-h-[70vh] w-[min(90vw,360px)] overflow-y-auto rounded-lg border border-border bg-popover p-5 text-popover-foreground shadow-xl backdrop:bg-black/50"
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
       onClose={onClose}
     >
       {content && (
         <>
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold">{content.title}</h2>
             <button
               type="button"
-              className="text-muted-foreground hover:text-foreground transition-colors"
+              className="-mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               onClick={onClose}
               aria-label="Close help"
             >
@@ -60,14 +63,16 @@ export function useHelpDialog() {
   const renderHelpButton = (helpKey: string) => (
     <button
       type="button"
-      className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background text-[0.7rem] font-bold text-muted-foreground hover:border-primary hover:bg-primary hover:text-primary-foreground transition-colors"
+      className="group -mx-1.5 -my-2 ml-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[0.7rem] font-bold text-muted-foreground transition-colors"
       onClick={(e) => {
         e.stopPropagation();
         openHelp(helpKey);
       }}
       aria-label="Help"
     >
-      ?
+      <span className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background transition-colors group-hover:border-primary group-hover:bg-primary group-hover:text-primary-foreground">
+        ?
+      </span>
     </button>
   );
 

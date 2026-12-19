@@ -89,6 +89,7 @@ pub fn run() {
             services::discovery::commands::forget_pc_identity,
             services::discovery::commands::get_paired_pc_ids,
             services::discovery::commands::scan_qr_code,
+            services::discovery::commands::set_system_bars_theme,
             services::audio::commands::connect_to_streamer,
             services::audio::commands::disconnect_from_streamer,
             services::audio::commands::start_audio_playback,

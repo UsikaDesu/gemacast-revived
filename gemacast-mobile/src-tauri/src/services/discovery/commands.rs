@@ -148,3 +148,19 @@ pub async fn scan_qr_code(
         Err("QR code scanning is only supported on Android".to_string())
     }
 }
+
+#[tauri::command]
+pub async fn set_system_bars_theme(
+    #[allow(unused_variables)] app: tauri::AppHandle,
+    #[allow(unused_variables)] dark: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        super::native::call_native_set_system_bars_theme(&app, dark)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+}

@@ -23,7 +23,7 @@ function getLinkMeta(link: NetworkLink): LinkMeta {
     case 'wifiUnknown':
       return { icon: Wifi, label: 'WiFi', color: 'text-muted-foreground' };
     default:
-      return { icon: HelpCircle, label: 'Unknown', color: 'text-muted-foreground/60' };
+      return { icon: HelpCircle, label: 'Unknown', color: 'text-muted-foreground' };
   }
 }
 

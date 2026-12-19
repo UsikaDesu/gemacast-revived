@@ -50,6 +50,10 @@ pub struct Theme {
     pub danger: Color32,
     /// Soft destructive button fill.
     pub danger_soft: Color32,
+    /// Semantic warning amber (mode-aware for light/dark readability).
+    pub warning: Color32,
+    /// Soft warning fill.
+    pub warning_soft: Color32,
     /// Semantic info blue.
     pub info: Color32,
     /// Soft info fill.
@@ -74,11 +78,13 @@ impl Theme {
                 accent_ink: Color32::WHITE,
                 ink: Color32::from_rgb(0xF3, 0xF4, 0xF6),
                 muted: Color32::from_rgb(0x9C, 0xA3, 0xAF),
-                subtle: Color32::from_rgb(0x6B, 0x72, 0x80),
+                subtle: Color32::from_rgb(0x84, 0x8D, 0x9C),
                 emerald: Color32::from_rgb(0x10, 0xB9, 0x81),
                 emerald_soft: Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, 32),
-                danger: Color32::from_rgb(0xEF, 0x53, 0x50),
-                danger_soft: Color32::from_rgba_unmultiplied(0xEF, 0x53, 0x50, 32),
+                danger: Color32::from_rgb(0xF8, 0x71, 0x71),
+                danger_soft: Color32::from_rgba_unmultiplied(0xEF, 0x53, 0x50, 34),
+                warning: Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                warning_soft: Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 32),
                 info: Color32::from_rgb(0x60, 0xA5, 0xFA),
                 info_soft: Color32::from_rgba_unmultiplied(0x60, 0xA5, 0xFA, 30),
             }
@@ -98,11 +104,13 @@ impl Theme {
                 accent_ink: Color32::WHITE,
                 ink: Color32::from_rgb(0x11, 0x18, 0x27),
                 muted: Color32::from_rgb(0x4B, 0x55, 0x63),
-                subtle: Color32::from_rgb(0x6B, 0x72, 0x80),
+                subtle: Color32::from_rgb(0x52, 0x5C, 0x6B),
                 emerald: Color32::from_rgb(0x05, 0x96, 0x69),
                 emerald_soft: Color32::from_rgba_unmultiplied(0x05, 0x96, 0x69, 28),
                 danger: Color32::from_rgb(0xDC, 0x26, 0x26),
                 danger_soft: Color32::from_rgba_unmultiplied(0xDC, 0x26, 0x26, 24),
+                warning: Color32::from_rgb(0xB4, 0x53, 0x09),
+                warning_soft: Color32::from_rgba_unmultiplied(0xD9, 0x77, 0x06, 26),
                 info: Color32::from_rgb(0x25, 0x63, 0xEB),
                 info_soft: Color32::from_rgba_unmultiplied(0x25, 0x63, 0xEB, 24),
             }
@@ -156,9 +164,18 @@ pub fn configure_fonts(ctx: &egui::Context) {
 
     for path in proportional_candidates {
         if let Some(bytes) = load_valid_font(path) {
+            // Windows Segoe UI has tall top ascent metrics (~1.08em), which makes proportional
+            // labels sit ~1px below the vertical center of pills, chips, buttons, and rows.
+            let mut data = FontData::from_owned(bytes);
+            if cfg!(target_os = "windows") {
+                data = data.tweak(egui::FontTweak {
+                    y_offset_factor: -0.06,
+                    ..Default::default()
+                });
+            }
             fonts
                 .font_data
-                .insert("system_sans".to_owned(), FontData::from_owned(bytes).into());
+                .insert("system_sans".to_owned(), data.into());
             fonts
                 .families
                 .entry(FontFamily::Proportional)
@@ -181,9 +198,18 @@ pub fn configure_fonts(ctx: &egui::Context) {
 
     for path in mono_candidates {
         if let Some(bytes) = load_valid_font(path) {
+            // Windows Consolas has tight top ascent metrics (~0.74em), so capitals/digits sit
+            // above center unless nudged down; calibrated with Segoe UI so both share box center.
+            let mut data = FontData::from_owned(bytes);
+            if cfg!(target_os = "windows") {
+                data = data.tweak(egui::FontTweak {
+                    y_offset_factor: 0.08,
+                    ..Default::default()
+                });
+            }
             fonts
                 .font_data
-                .insert("system_mono".to_owned(), FontData::from_owned(bytes).into());
+                .insert("system_mono".to_owned(), data.into());
             fonts
                 .families
                 .entry(FontFamily::Monospace)
@@ -199,6 +225,7 @@ pub fn configure_fonts(ctx: &egui::Context) {
     let fallback_groups: &[(&str, &[&str])] = if cfg!(target_os = "windows") {
         &[
             ("fallback_symbol", &[r"C:\Windows\Fonts\seguisym.ttf"]),
+            ("fallback_emoji", &[r"C:\Windows\Fonts\seguiemj.ttf"]),
             (
                 "fallback_cjk",
                 &[
@@ -412,5 +439,84 @@ pub fn draw_audio_bars(ui: &mut egui::Ui, color: Color32, active: bool) {
             egui::pos2(x + bar_w, rect.bottom()),
         );
         painter.rect_filled(bar_rect, CornerRadius::same(2), color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proportional_and_monospace_glyph_centers_align() {
+        let ctx = egui::Context::default();
+        configure_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts(|fonts| {
+                let prop = fonts.layout_no_wrap(
+                    "Latensi".to_string(),
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+                let mono = fonts.layout_no_wrap(
+                    "57 ms".to_string(),
+                    FontId::monospace(12.0),
+                    Color32::WHITE,
+                );
+                let prop_g = &prop.rows[0].glyphs[0];
+                let mono_g = &mono.rows[0].glyphs[0];
+                let prop_top = prop_g.pos.y + prop_g.uv_rect.offset.y;
+                let prop_bot = prop_top + prop_g.uv_rect.size.y;
+                let prop_mid = (prop_top + prop_bot) * 0.5;
+                let prop_box_mid = prop.rect.height() * 0.5;
+
+                let mono_top = mono_g.pos.y + mono_g.uv_rect.offset.y;
+                let mono_bot = mono_top + mono_g.uv_rect.size.y;
+                let mono_mid = (mono_top + mono_bot) * 0.5;
+                let mono_box_mid = mono.rect.height() * 0.5;
+
+                let prop_delta = prop_mid - prop_box_mid;
+                let mono_delta = mono_mid - mono_box_mid;
+                assert!(
+                    (prop_delta - mono_delta).abs() <= 0.6,
+                    "proportional ({prop_delta:+.2}) and monospace ({mono_delta:+.2}) glyph centers must align"
+                );
+
+                // Also verify mixed LayoutJob (as used in metric_chip: proportional label + monospace value).
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    "Latensi Buffer",
+                    0.0,
+                    egui::TextFormat {
+                        font_id: FontId::proportional(11.0),
+                        color: Color32::WHITE,
+                        valign: egui::Align::Center,
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    "57 ms",
+                    6.0,
+                    egui::TextFormat {
+                        font_id: FontId::monospace(11.5),
+                        color: Color32::WHITE,
+                        valign: egui::Align::Center,
+                        ..Default::default()
+                    },
+                );
+                let mixed = fonts.layout_job(job);
+                let g_l = &mixed.rows[0].glyphs[0]; // 'L'
+                let g_5 = mixed.rows[0]
+                    .glyphs
+                    .iter()
+                    .find(|g| g.chr == '5')
+                    .expect("digit 5 glyph");
+                let l_mid = g_l.pos.y + g_l.uv_rect.offset.y + g_l.uv_rect.size.y * 0.5;
+                let d_mid = g_5.pos.y + g_5.uv_rect.offset.y + g_5.uv_rect.size.y * 0.5;
+                assert!(
+                    (l_mid - d_mid).abs() <= 0.6,
+                    "mixed chip label center ({l_mid:.2}) and value center ({d_mid:.2}) must align"
+                );
+            });
+        });
     }
 }

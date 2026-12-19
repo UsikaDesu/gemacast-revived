@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { ChevronDown } from 'lucide-react';
 
 export type SelectOption<T extends string = string> = {
   value: T;
@@ -65,11 +66,11 @@ export function CustomSelect<T extends string = string>({
       >
         <span>{selectedOption?.label ?? 'Select...'}</span>
         <span
-          className={`ml-2 text-xs text-muted-foreground transition-transform duration-200 ${
+          className={`ml-2 text-muted-foreground transition-transform duration-200 ${
             open && !closing ? 'rotate-180' : ''
           }`}
         >
-          ▼
+          <ChevronDown className="h-4 w-4" />
         </span>
       </button>
 
@@ -78,7 +79,7 @@ export function CustomSelect<T extends string = string>({
           role="listbox"
           className={`
             absolute z-50 mt-1 w-full overflow-hidden rounded-lg
-            border border-border bg-background shadow-[0_4px_12px_rgba(0,0,0,0.2)]
+            border border-border bg-popover shadow-[0_4px_12px_rgba(0,0,0,0.2)]
             ${closing ? 'animate-[fade-out_150ms_ease-in_forwards]' : 'animate-[fade-in_150ms_ease-out]'}
           `}
         >

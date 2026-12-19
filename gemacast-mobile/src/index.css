@@ -20,7 +20,7 @@
   --color-secondary-foreground: #46545f;
 
   --color-muted: #e6ebed;
-  --color-muted-foreground: #606e78;
+  --color-muted-foreground: #505e68;
 
   --color-accent: #d6dfe3;
   --color-accent-foreground: #303b43;
@@ -213,11 +213,15 @@
     box-sizing: border-box;
     border-color: var(--color-border);
   }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
 }
 
 @layer components {
   .btn {
-    @apply inline-flex items-center justify-center rounded-default px-4 py-2 text-sm font-medium transition-colors duration-150;
+    @apply inline-flex min-h-10 items-center justify-center rounded-default px-4 py-2 text-sm font-medium transition-colors duration-150;
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring;
     @apply disabled:pointer-events-none disabled:opacity-50;
   }
@@ -227,7 +231,7 @@
   }
 
   .btn-secondary {
-    @apply bg-secondary text-secondary-foreground hover:opacity-80;
+    @apply border border-border bg-background text-foreground hover:bg-accent;
   }
 
   .btn-destructive {
@@ -262,17 +266,6 @@
    */
   .readout-divider {
     background: color-mix(in srgb, var(--color-border) 60%, transparent);
-  }
-}
-
-@keyframes pulse-ring {
-  0% {
-    transform: scale(0.8);
-    opacity: 0.8;
-  }
-  100% {
-    transform: scale(2.2);
-    opacity: 0;
   }
 }
 
@@ -324,22 +317,22 @@
 
 @keyframes toast-slide-in {
   from {
-    transform: translateX(100%);
+    transform: translateY(16px);
     opacity: 0;
   }
   to {
-    transform: translateX(0);
+    transform: translateY(0);
     opacity: 1;
   }
 }
 
 @keyframes toast-slide-out {
   from {
-    transform: translateX(0);
+    transform: translateY(0);
     opacity: 1;
   }
   to {
-    transform: translateX(100%);
+    transform: translateY(16px);
     opacity: 0;
   }
 }

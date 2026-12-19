@@ -52,10 +52,10 @@ export function StreamerCard({
   return (
     <li
       className={`
-        surface-card relative flex items-center justify-between gap-4 rounded-lg
-        px-5 py-4 transition-all duration-200 animate-[fade-in_200ms_ease-out]
+        surface-card relative flex items-center justify-between gap-3 rounded-lg
+        px-4 py-3.5 transition-all duration-200 animate-[fade-in_200ms_ease-out]
         ${hasSource ? 'flex-wrap' : ''}
-        ${isConnected ? 'border-primary shadow-[0_0_0_1px_var(--color-primary)]' : 'border-border hover:border-primary'}
+        ${isConnected ? 'border-status-ok-border ring-1 ring-status-ok-border/50' : 'border-border hover:border-primary/60'}
       `}
     >
       <div
@@ -73,17 +73,17 @@ export function StreamerCard({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
           disabled={isDisabled}
           className={`
-            relative inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-[calc(var(--radius-default)-0.2rem)] border border-transparent px-3 py-1.5 text-xs font-semibold transition-all duration-150
+            relative inline-flex min-h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-default border px-3.5 py-2 text-xs font-semibold transition-all duration-150
             ${showLoading ? 'pointer-events-none' : ''}
             ${isDisabled && !showLoading ? 'opacity-50 pointer-events-none' : ''}
             ${
               isConnected
-                ? 'border-destructive text-destructive bg-transparent hover:bg-destructive hover:text-destructive-foreground'
+                ? 'border-destructive/70 bg-destructive-muted text-destructive hover:bg-destructive hover:text-destructive-foreground'
                 : 'border-border bg-background text-foreground hover:bg-primary hover:text-primary-foreground'
             }
           `}
@@ -104,13 +104,13 @@ export function StreamerCard({
           <button
             type="button"
             disabled={isDisabled}
-            className="inline-flex shrink-0 items-center justify-center rounded-[calc(var(--radius-default)-0.2rem)] border border-border bg-background p-1.5 text-foreground transition-all duration-150 hover:bg-primary hover:text-primary-foreground"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-default border border-border bg-background text-foreground transition-all duration-150 hover:bg-primary hover:text-primary-foreground"
             onClick={onPlayPause}
             aria-label={
               isPlaying ? `Pause ${streamer.deviceName}` : `Resume ${streamer.deviceName}`
             }
           >
-            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
         )}
       </div>

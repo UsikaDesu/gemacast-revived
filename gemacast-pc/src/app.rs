@@ -393,17 +393,17 @@ impl GemacastDesktopApp {
         };
 
         if let Err(e) = self.command_tx.try_send(command) {
-            display_error_dialog(format!("Failed to toggle streaming: {e}"));
+            display_error_dialog(format!("Gagal mengubah status siaran: {e}"));
             return;
         }
 
         self.ui_state.is_broadcasting = !currently_broadcasting;
         if self.ui_state.is_broadcasting {
-            self.tray.broadcast_toggle_item.set_text("Stop Stream");
+            self.tray.broadcast_toggle_item.set_text("Hentikan Siaran");
             self.ui_state
                 .set_banner("Siaran Gemacast PC diaktifkan.", false);
         } else {
-            self.tray.broadcast_toggle_item.set_text("Start Stream");
+            self.tray.broadcast_toggle_item.set_text("Mulai Siaran");
             self.ui_state
                 .set_banner("Siaran Gemacast PC dihentikan.", false);
         }
@@ -415,8 +415,10 @@ impl GemacastDesktopApp {
 
         if let Err(e) = crate::autostart::set_autostart(enabled) {
             tracing::warn!("Failed to update autostart: {}", e);
-            self.ui_state
-                .set_banner(format!("Gagal mengubah Launch on Startup: {e}"), true);
+            self.ui_state.set_banner(
+                format!("Gagal mengubah pengaturan Jalankan saat Login: {e}"),
+                true,
+            );
             return;
         }
 
@@ -431,9 +433,9 @@ impl GemacastDesktopApp {
 
         self.ui_state.set_banner(
             if enabled {
-                "Launch on Startup diaktifkan."
+                "Jalankan otomatis saat login Windows diaktifkan."
             } else {
-                "Launch on Startup dinonaktifkan."
+                "Jalankan otomatis saat login Windows dinonaktifkan."
             },
             false,
         );
@@ -493,10 +495,10 @@ impl GemacastDesktopApp {
         };
 
         let confirmed = rfd::MessageDialog::new()
-            .set_title("Gemacast Update")
+            .set_title("Pembaruan Gemacast")
             .set_description(
-                "A new version of Gemacast has been downloaded.\n\n\
-                 Click OK to install the update now.",
+                "Versi terbaru Gemacast sudah selesai diunduh.\n\n\
+                 Klik OK untuk memasang pembaruan sekarang.",
             )
             .set_level(rfd::MessageLevel::Info)
             .set_buttons(rfd::MessageButtons::OkCancel)
@@ -527,8 +529,8 @@ impl GemacastDesktopApp {
                 }
                 Err(e) => {
                     rfd::MessageDialog::new()
-                        .set_title("Update Failed")
-                        .set_description(format!("Failed to launch installer: {e}"))
+                        .set_title("Pembaruan Gagal")
+                        .set_description(format!("Gagal menjalankan installer: {e}"))
                         .set_level(rfd::MessageLevel::Error)
                         .show();
                 }
@@ -553,17 +555,17 @@ impl GemacastDesktopApp {
                 response_tx,
             } => {
                 let title = if replaces_existing_identity {
-                    "Gemacast Device Identity Changed"
+                    "Identitas Perangkat Gemacast Berubah"
                 } else {
-                    "Gemacast Connection Request"
+                    "Permintaan Koneksi Gemacast"
                 };
                 let identity_warning = if replaces_existing_identity {
-                    "\n\nThe saved key for this device changed, usually after reinstalling or resetting the phone. Approving will replace the old key."
+                    "\n\nKunci keamanan yang tersimpan untuk perangkat ini berubah (biasanya setelah install ulang atau reset HP). Menyetujui akan mengganti kunci lama."
                 } else {
                     ""
                 };
                 let description = format!(
-                    "Allow {name} ({}) to receive and control this PC's audio?{identity_warning}\n\nConfirm that the phone shows this same code:\n\n{pairing_code}\n\nDevice key: {}\nRequest: {request_id}",
+                    "Izinkan {name} ({}) menerima dan mengontrol audio PC ini?{identity_warning}\n\nPastikan kode 6 digit di layar HP sama persis:\n\n{pairing_code}\n\nKunci perangkat: {}\nPermintaan: {request_id}",
                     addr.ip(),
                     &key_fingerprint[..key_fingerprint.len().min(16)]
                 );
@@ -599,7 +601,7 @@ impl GemacastDesktopApp {
                 self.ui_state.is_broadcasting = false;
                 self.ui_state.snapshot.is_broadcasting = false;
                 self.ui_state.snapshot.network_profile = profile;
-                self.tray.broadcast_toggle_item.set_text("Start Stream");
+                self.tray.broadcast_toggle_item.set_text("Mulai Siaran");
                 self.ui_state.set_banner(
                     format!(
                         "Jaringan Publik terdeteksi ({net_name}). Siaran Wi-Fi LAN dijeda otomatis demi keamanan (USB ADB tetap aktif)."
@@ -619,11 +621,11 @@ impl GemacastDesktopApp {
                         .command_tx
                         .try_send(AppCommand::ApprovePublicNetwork(network_key.clone()))
                     {
-                        display_error_dialog(format!("Failed to start streaming: {e}"));
+                        display_error_dialog(format!("Gagal memulai siaran: {e}"));
                         return;
                     }
                     self.ui_state.is_broadcasting = true;
-                    self.tray.broadcast_toggle_item.set_text("Stop Stream");
+                    self.tray.broadcast_toggle_item.set_text("Hentikan Siaran");
                     self.ui_state.set_banner(
                         format!(
                             "Siaran Wi-Fi LAN diizinkan manual di jaringan publik ({network_key})."
@@ -725,9 +727,9 @@ impl GemacastDesktopApp {
                 self.tray
                     .broadcast_toggle_item
                     .set_text(if effective_broadcasting {
-                        "Stop Stream"
+                        "Hentikan Siaran"
                     } else {
-                        "Start Stream"
+                        "Mulai Siaran"
                     });
                 self.ui_state.snapshot = snapshot;
                 self.ui_state.snapshot.is_broadcasting = effective_broadcasting;
@@ -776,7 +778,7 @@ impl GemacastDesktopApp {
             TrayEvent::FirewallWarning(message) => {
                 std::thread::spawn(move || {
                     crate::dialog::MessageDialog::new()
-                        .set_title("Gemacast Firewall Warning")
+                        .set_title("Peringatan Firewall Gemacast")
                         .set_description(message)
                         .set_level(crate::dialog::MessageLevel::Warning)
                         .set_buttons(crate::dialog::MessageButtons::Ok)

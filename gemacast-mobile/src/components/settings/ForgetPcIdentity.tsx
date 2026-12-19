@@ -27,7 +27,7 @@ export function PairedPcListView({
   return (
     <div className="space-y-2">
       {pairedPcs.length === 0 ? (
-        <p className="text-xs text-muted-foreground/70">No paired PCs</p>
+        <p className="text-xs text-muted-foreground">No paired PCs</p>
       ) : (
         <div
           className="max-h-40 space-y-1 overflow-y-auto overscroll-contain pr-1"
@@ -40,18 +40,18 @@ export function PairedPcListView({
             return (
               <div
                 key={pc.deviceId}
-                className="flex items-start justify-between gap-3 text-sm"
+                className="flex items-center justify-between gap-3 text-sm"
                 role="listitem"
               >
                 <div className="min-w-0 flex-1">
                   <span className="min-w-0 flex-1 wrap-anywhere leading-snug">{pc.deviceName}</span>
                   {(showShortId || isConnected) && (
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground/75">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                       {showShortId && (
                         <span className="font-mono">#{formatShortPcId(pc.deviceId)}</span>
                       )}
                       {isConnected && (
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+                        <span className="rounded border border-status-ok-border bg-status-ok-bg px-1.5 py-0.5 text-[10px] font-medium text-status-ok">
                           Connected
                         </span>
                       )}
@@ -60,7 +60,7 @@ export function PairedPcListView({
                 </div>
                 <button
                   type="button"
-                  className="shrink-0 rounded-default p-2 text-muted-foreground hover:bg-muted hover:text-status-lost"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-default text-muted-foreground transition-colors hover:bg-muted hover:text-status-lost"
                   title={`Forget ${pc.deviceName}`}
                   aria-label={`Forget ${pc.deviceName}`}
                   onClick={() => onSelect(pc)}

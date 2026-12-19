@@ -8,8 +8,8 @@ export function ToastContainer() {
 
   return (
     <div
-      className="fixed right-4 z-10000 flex flex-col items-end gap-2 pointer-events-none"
-      style={{ top: 'calc(1rem + env(safe-area-inset-top, 0px))' }}
+      className="fixed inset-x-4 z-10000 mx-auto flex max-w-lg flex-col items-center gap-2 pointer-events-none"
+      style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}
     >
       {toasts.map((toast) => (
         <Toast key={toast.id} toast={toast} />

@@ -89,7 +89,7 @@ export function GainSlider() {
         {displayedDb !== 0 && (
           <button
             type="button"
-            className="text-xs text-muted-foreground hover:text-foreground transition-colors"
+            className="inline-flex min-h-8 items-center justify-center rounded-default border border-border bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             onClick={handleReset}
             aria-label="Reset gain to 0 dB"
           >
@@ -126,7 +126,7 @@ export function GainSlider() {
         />
       </div>
 
-      <div className="relative h-4 text-[0.65rem] text-muted-foreground/60">
+      <div className="relative h-4 text-[0.65rem] text-muted-foreground">
         <span className="absolute left-0">{MIN_DB} dB</span>
         <span
           className="absolute -translate-x-1/2"

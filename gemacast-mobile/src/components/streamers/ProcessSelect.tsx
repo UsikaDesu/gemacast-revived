@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Monitor, Volume2, Settings, ChevronDown } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Monitor, Volume2, Settings, ChevronDown, RotateCcw } from 'lucide-react';
 import type { AudioSource, ProcessInfo } from '../../core/types';
 import { PULL_REFRESH_IGNORE_ATTR } from '../../hooks/use-pull-to-refresh';
 
@@ -25,8 +25,9 @@ export function ProcessSelect({
   const [search, setSearch] = useState('');
   const [showAllProcesses, setShowAllProcesses] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
 
-  const startClosing = () => {
+  const startClosing = useCallback(() => {
     if (closing) return;
     setClosing(true);
     setTimeout(() => {
@@ -34,7 +35,27 @@ export function ProcessSelect({
       setClosing(false);
       setSearch('');
     }, 150);
-  };
+  }, [closing]);
+
+  useEffect(() => {
+    if (!open || closing) return;
+    const handleOutsidePointer = (event: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        startClosing();
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        startClosing();
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointer);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointer);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, closing, startClosing]);
 
   const candidateProcesses = processList.filter((proc) => {
     const lower = proc.name.toLowerCase();
@@ -92,15 +113,15 @@ export function ProcessSelect({
   const hasDesktop = audioSources.some((s) => s.type === 'desktop');
 
   return (
-    <div className="relative flex w-full items-center gap-2 pt-2">
-      <span className="shrink-0 whitespace-nowrap text-[0.7rem] font-medium text-muted-foreground">
+    <div ref={containerRef} className="relative flex w-full items-center gap-2 pt-2">
+      <span className="shrink-0 whitespace-nowrap text-xs font-medium text-muted-foreground">
         Source:
       </span>
       <button
         type="button"
         className={`
-          flex min-w-0 flex-1 items-center gap-1.5 rounded-[calc(var(--radius-default)-0.2rem)]
-          border border-border bg-background px-2 py-1 text-[0.7rem] font-medium text-foreground
+          flex min-h-10 min-w-0 flex-1 items-center gap-1.5 rounded-default
+          border border-border bg-background px-2.5 py-2 text-xs font-medium text-foreground
           transition-colors hover:border-primary focus-visible:border-primary focus-visible:shadow-[0_0_0_1px_var(--color-primary)] focus-visible:outline-none
         `}
         onClick={() => (open ? startClosing() : setOpen(true))}
@@ -109,7 +130,7 @@ export function ProcessSelect({
         <span
           className={`shrink-0 text-muted-foreground transition-transform duration-200 ${open && !closing ? 'rotate-180' : ''}`}
         >
-          <ChevronDown className="h-2.5 w-2.5" />
+          <ChevronDown className="h-3.5 w-3.5" />
         </span>
       </button>
 
@@ -127,7 +148,7 @@ export function ProcessSelect({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search process..."
               className={`
-                flex-1 min-w-0 border-none bg-card px-[0.6rem] py-2 text-[0.7rem]
+                min-h-10 flex-1 min-w-0 border-none bg-card px-3 py-2 text-xs
                 text-card-foreground outline-none focus:bg-secondary
               `}
             />
@@ -135,7 +156,7 @@ export function ProcessSelect({
               type="button"
               aria-pressed={showAllProcesses}
               className={`
-                shrink-0 border-l border-border px-2 text-[0.65rem] font-medium transition-colors
+                shrink-0 border-l border-border px-3 text-xs font-medium transition-colors
                 ${
                   showAllProcesses
                     ? 'bg-accent text-accent-foreground'
@@ -153,8 +174,8 @@ export function ProcessSelect({
               type="button"
               aria-label="Refresh process list"
               className={`
-                flex w-8 shrink-0 items-center justify-center border-l border-border bg-transparent
-                p-[0.4rem] text-muted-foreground transition-colors hover:bg-accent hover:text-card-foreground
+                flex w-10 shrink-0 items-center justify-center border-l border-border bg-transparent
+                p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-card-foreground
               `}
               onClick={async (e) => {
                 e.stopPropagation();
@@ -167,21 +188,7 @@ export function ProcessSelect({
                 }
               }}
             >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className={isRefreshing ? 'animate-spin' : ''}
-              >
-                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                <path d="M3 3v5h5" />
-              </svg>
+              <RotateCcw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
             </button>
           </div>
 
