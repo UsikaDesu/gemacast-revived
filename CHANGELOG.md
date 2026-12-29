@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.1](https://github.com/UsikaDesu/gemacast-revived/compare/v0.7.0...v0.7.1) (2026-12-29)
+
+### Features
+
+* **pc,mobile:** bidirectional Android media volume control (`Volume HP` slider `0%–100%` + quick `Bisu` / `Nyalakan` mute button synced with phone hardware volume buttons)
+* **pc:** automatic pruning of stale offline same-name entries on re-pairing plus active `Terhubung` / `Offline` status pills and 1-click `Bersihkan Tidak Aktif` cleanup in **Perangkat Dipercaya**
+* **mobile:** sync Android status bar and navigation bar colors/icons dynamically with the in-app Dark/Light theme toggle
+* **release:** finalized permanent Android package ID (`com.usika.gemacast`) — *one-time uninstall of `v0.7.0` (`com.usikadesu.gemacast`) is recommended when upgrading; all future updates will upgrade cleanly in-place*
+
+### UI/UX & Bug Fixes
+
+* **pc:** fluid anti-overflow card layouts (`fluid_single_line_row`, `fluid_centered_card_row`, `fluid_wrapping_row`, `bounded_combobox`), responsive 4-col/2-col `egui::Grid` alignment for connected phone & output routing controls, exact `Segoe UI` / `Consolas` baseline calibration, crisp rounded-square checkboxes, full hover/active button states, mode-aware Light/Dark warning contrast, Windows Unicode/CJK/Emoji SSID fallback fonts, full Indonesian tray & dialog localization, and accurate `Aktif (ADB)` port status during Public Wi-Fi pause
+* **mobile:** moved toast notifications to a bottom snackbar so they no longer overlap the device header, fixed horizontal text clipping & button contrast in `Error Details` (plus 1-click `Copy`), restored `Connect` / `Disconnect` button borders, moved the telemetry `?` help button to the header row for symmetric 3-column metrics, aligned the hamburger button in the main header, enlarged touch targets (`40–44px`), added outside-tap/`Escape` dismissal to `ProcessSelect`, and added `Cancel` to the No Buffer warning dialog
+* **core:** clamped mDNS instance/hostname labels to RFC 1035's 63-byte limit while preserving full `device_id` in TXT records and keeping active connection IP stable across multi-NIC LAN broadcasts
+
 ## [0.7.0](https://github.com/UsikaDesu/gemacast-revived/compare/v0.6.0...v0.7.0) (2026-12-16)
 
 First official **Windows + Android** public release of **Gemacast Revived** (fork of [apirJS/gemacast](https://github.com/apirJS/gemacast) by Echa Apriliyanto).

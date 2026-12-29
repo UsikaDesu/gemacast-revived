@@ -3,7 +3,7 @@ resolver = "2"
 members = ["gemacast-core", "gemacast-pc", "gemacast-mobile/src-tauri"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 authors = ["UsikaDesu", "Echa Apriliyanto <echa.apriliyanto.dev@gmail.com>"]
 license = "GPL-3.0-or-later"
@@ -20,8 +20,12 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.dist]
 inherits = "release"
