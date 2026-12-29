@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/UsikaDesu/gemacast-revived/compare/v0.7.1...v0.7.2) (2026-12-29)
+
+### Features
+
+* **pc:** automatic main-screen **`Pembaruan Siap Dipasang`** banner (with 1-click **`Pasang Sekarang`** in-app installer trigger and **`Nanti`** dismiss) plus a green sidebar indicator dot on **Pengaturan** whenever a verified `.msi` update is ready
+* **mobile:** automatic main-screen `HomeUpdateBanner` (Download → progress bar `%` → native Android `Install` without opening a browser) plus a green badge indicator on the Settings menu icon whenever a newer release is available or ready
+
 ## [0.7.1](https://github.com/UsikaDesu/gemacast-revived/compare/v0.7.0...v0.7.1) (2026-12-29)
 
 ### Features

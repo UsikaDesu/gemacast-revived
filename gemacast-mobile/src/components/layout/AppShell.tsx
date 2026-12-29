@@ -4,6 +4,7 @@ import { ManualConnect } from '../streamers/ManualConnect';
 import { ConnectionReadout } from '../latency/ConnectionReadout';
 import { ToastContainer } from '../feedback/ToastContainer';
 import { SettingsDrawer } from '../settings/SettingsDrawer';
+import { HomeUpdateBanner } from '../settings/UpdateBanner';
 import { useWakeLock } from '../../hooks/use-wake-lock';
 import { useAppStore } from '../../stores/app-store';
 
@@ -29,6 +30,9 @@ export function AppShell() {
           <DeviceInfo />
           <span aria-hidden="true" />
         </header>
+
+        {/* Only shown when an in-app update is available, downloading, or ready. */}
+        <HomeUpdateBanner />
 
         {/* Hidden unless there is a live session to report on. */}
         <ConnectionReadout />

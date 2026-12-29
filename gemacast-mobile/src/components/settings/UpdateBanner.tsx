@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { useUpdateController } from '../../controllers';
-import { Download, RefreshCw, AlertTriangle, RotateCcw } from 'lucide-react';
+import { Download, RefreshCw, AlertTriangle, RotateCcw, X } from 'lucide-react';
 
 export function UpdateBannerView({
   state,
@@ -113,4 +114,107 @@ export function UpdateBannerView({
 
 export function UpdateBanner() {
   return <UpdateBannerView {...useUpdateController()} />;
+}
+
+/**
+ * Compact main-screen banner that surfaces automatically only when an update is
+ * available, downloading, ready to install, or opening the native Android installer.
+ */
+export function HomeUpdateBanner() {
+  const { state, startDownload, installUpdate } = useUpdateController();
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+
+  const visibleStatus =
+    state.status === 'available' ||
+    state.status === 'downloading' ||
+    state.status === 'ready' ||
+    state.status === 'installing';
+
+  if (!visibleStatus) return null;
+  if (state.status === 'available' && state.version && dismissedVersion === state.version) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label="App update"
+      className="rounded-lg border border-status-ok-border bg-status-ok-bg px-3.5 py-2.5 animate-[fade-in_200ms_ease-out]"
+    >
+      {state.status === 'available' && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold text-foreground">
+              Update v{state.version} available
+            </p>
+            <p className="truncate text-[11px] text-muted-foreground">
+              Download &amp; install inside the app
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void startDownload()}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-default bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 active:opacity-80"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedVersion(state.version)}
+              aria-label="Dismiss update banner"
+              className="-mr-1.5 inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {state.status === 'downloading' && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-xs font-medium text-foreground">
+              Downloading v{state.version}…
+            </span>
+            <span className="shrink-0 text-xs font-semibold tabular-nums text-status-ok">
+              {state.percent}%
+            </span>
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-background/60">
+            <div
+              className="h-full rounded-full bg-status-ok transition-all duration-300 ease-out"
+              style={{ width: `${state.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {state.status === 'ready' && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold text-foreground">
+              Update v{state.version} ready
+            </p>
+            <p className="truncate text-[11px] text-muted-foreground">Tap Install to update now</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void installUpdate()}
+            className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-default bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 active:opacity-80"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Install
+          </button>
+        </div>
+      )}
+
+      {state.status === 'installing' && (
+        <div className="flex items-center gap-2.5 py-0.5 text-foreground">
+          <RefreshCw className="h-3.5 w-3.5 animate-spin text-status-ok" />
+          <span className="text-xs font-medium">Opening Android installer…</span>
+        </div>
+      )}
+    </section>
+  );
 }

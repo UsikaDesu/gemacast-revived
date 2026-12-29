@@ -189,6 +189,7 @@ pub struct UiState {
     pub snapshot: PanelSnapshot,
     pub connected_devices: BTreeMap<String, ConnectedDeviceView>,
     pub update_state: UpdateUiState,
+    pub dismissed_update_version: Option<String>,
     pub banner: Option<(String, bool)>,
     pub logo_texture: Option<egui::TextureHandle>,
     pub qr_cache: Option<CachedQrCode>,
@@ -221,6 +222,7 @@ impl UiState {
             },
             connected_devices: BTreeMap::new(),
             update_state: UpdateUiState::Idle,
+            dismissed_update_version: None,
             banner: None,
             logo_texture: None,
             qr_cache: None,
@@ -415,6 +417,20 @@ pub fn render(ctx: &egui::Context, state: &mut UiState) -> Vec<UiAction> {
                 .inner_margin(Margin::symmetric(20, 18)),
         )
         .show(ctx, |ui| {
+            // Sticky in-app update ready banner (appears automatically when a verified .msi
+            // has finished downloading in the background so users never have to hunt for it).
+            if let UpdateUiState::Ready { version, .. } = &state.update_state {
+                let version = version.clone();
+                if state.dismissed_update_version.as_deref() != Some(version.as_str()) {
+                    let mut dismissed = false;
+                    render_update_ready_banner(ui, &version, &t, &mut actions, &mut dismissed);
+                    if dismissed {
+                        state.dismissed_update_version = Some(version);
+                    }
+                    ui.add_space(12.0);
+                }
+            }
+
             // Dismissible feedback toast banner (sticky above scroll area)
             if let Some((msg, is_error)) = state.banner.clone() {
                 render_feedback_banner(ui, &msg, is_error, &t, &mut actions);
@@ -554,19 +570,21 @@ fn render_left_sidebar(
             );
             ui.add_space(6.0);
 
+            let has_ready_update = matches!(state.update_state, UpdateUiState::Ready { .. });
             let nav_items = [
                 (
                     ControlTab::DevicesAndAudio,
                     "Perangkat & Audio",
                     Some(state.connected_devices.len()),
+                    false,
                 ),
-                (ControlTab::NetworkAndPorts, "Jaringan & Port", None),
-                (ControlTab::Settings, "Pengaturan", None),
+                (ControlTab::NetworkAndPorts, "Jaringan & Port", None, false),
+                (ControlTab::Settings, "Pengaturan", None, has_ready_update),
             ];
 
-            for (tab, label, badge_count) in nav_items {
+            for (tab, label, badge_count, show_dot) in nav_items {
                 let active = state.active_tab == tab;
-                if sidebar_nav_item(ui, label, badge_count, active, t).clicked() {
+                if sidebar_nav_item(ui, label, badge_count, show_dot, active, t).clicked() {
                     state.active_tab = tab;
                 }
                 ui.add_space(3.0);
@@ -609,6 +627,7 @@ fn sidebar_nav_item(
     ui: &mut egui::Ui,
     label: &str,
     badge_count: Option<usize>,
+    show_dot: bool,
     active: bool,
     t: &Theme,
 ) -> egui::Response {
@@ -660,6 +679,13 @@ fn sidebar_nav_item(
                 badge_color,
             );
             w + 14.0
+        } else if show_dot {
+            let center = pos2(rect.right() - 14.0, rect.center().y);
+            let halo =
+                Color32::from_rgba_unmultiplied(t.emerald.r(), t.emerald.g(), t.emerald.b(), 60);
+            painter.circle_filled(center, 6.0, halo);
+            painter.circle_filled(center, 3.5, t.emerald);
+            24.0
         } else {
             10.0
         };
@@ -716,6 +742,76 @@ fn sidebar_utility_button(ui: &mut egui::Ui, text: &str, t: &Theme) -> egui::Res
 
 fn destructive_sidebar_button(ui: &mut egui::Ui, text: &str, t: &Theme) -> egui::Response {
     danger_button(ui, text, Vec2::new(ui.available_width(), 32.0), t)
+}
+
+fn render_update_ready_banner(
+    ui: &mut egui::Ui,
+    version: &str,
+    t: &Theme,
+    actions: &mut Vec<UiAction>,
+    dismissed: &mut bool,
+) {
+    egui::Frame::NONE
+        .fill(t.emerald_soft)
+        .stroke(stroke(
+            1.0,
+            Color32::from_rgba_unmultiplied(t.emerald.r(), t.emerald.g(), t.emerald.b(), 95),
+        ))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            fluid_wrapping_row(
+                ui,
+                10.0,
+                |ui| {
+                    if primary_accent_button(ui, "Pasang Sekarang", t).clicked() {
+                        actions.push(UiAction::InstallUpdate);
+                    }
+                    ui.add_space(4.0);
+                    if ghost_button(ui, "Nanti", t).clicked() {
+                        *dismissed = true;
+                    }
+                },
+                |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.add_space(4.0);
+                            draw_status_dot(ui, t.emerald, true);
+                        });
+                        let msg_w = ui.available_width().max(100.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(msg_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_max_width(msg_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "Pembaruan Gemacast PC v{version} sudah siap dipasang"
+                                        ))
+                                        .size(12.5)
+                                        .strong()
+                                        .color(t.ink),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Installer sudah diunduh otomatis & diverifikasi SHA-256 — pasang langsung tanpa lewat browser.",
+                                        )
+                                        .size(11.5)
+                                        .color(t.muted),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
+                    });
+                },
+            );
+        });
 }
 
 fn render_feedback_banner(

@@ -14,6 +14,7 @@ import { UpdateBanner } from './UpdateBanner';
 import { ForgetPcIdentity } from './ForgetPcIdentity';
 import { HelpDialog, useHelpDialog } from '../shared/HelpDialog';
 import { useAppStore } from '../../stores/app-store';
+import { useUpdateStore } from '../../stores/update-store';
 import { useDrawer } from '../../hooks/use-drawer';
 import packageJson from '../../../package.json';
 
@@ -48,6 +49,7 @@ export function SettingsDrawer({ inline = false }: { inline?: boolean } = {}) {
     (s) => s.streamerCapabilities?.supportsVolumeSync ?? false,
   );
   const hasPcOutputSync = useAppStore((s) => Boolean(s.connectedStreamer && s.pcSettings));
+  const hasUpdateBadge = useUpdateStore((s) => s.status === 'available' || s.status === 'ready');
 
   return (
     <>
@@ -55,7 +57,7 @@ export function SettingsDrawer({ inline = false }: { inline?: boolean } = {}) {
         type="button"
         className={
           inline
-            ? 'inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+            ? 'relative inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
             : 'fixed left-4 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
         }
         style={inline ? undefined : { top: 'max(1rem, env(safe-area-inset-top, 0px))' }}
@@ -63,6 +65,12 @@ export function SettingsDrawer({ inline = false }: { inline?: boolean } = {}) {
         aria-label="Open settings"
       >
         <Menu className="h-5 w-5" />
+        {hasUpdateBadge && (
+          <span
+            aria-hidden="true"
+            className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full border-2 border-background bg-status-ok"
+          />
+        )}
       </button>
 
       <div
